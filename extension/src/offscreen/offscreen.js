@@ -19,7 +19,7 @@
 // and the model files in the browser's cache, so a new document only reloads them.
 
 import { Player } from '../player/player.js';
-import { fetchSpeech as fetchFromServer } from '../player/tts-client.js';
+import { fetchSpeech as fetchFromServer, toErrorInfo } from '../player/tts-client.js';
 import { createAudioStore } from '../player/audio-store.js';
 import { createBrowserEngine } from '../engine/browser-engine.js';
 import { PREPARED_TTL_MS } from '../background/navigation.js';
@@ -72,11 +72,58 @@ const player = new Player({
   },
 });
 
-/** Playing, waiting for audio, or downloading/loading the model. */
+/** Playing, waiting for audio, generating or playing a preview, or downloading/loading the model. */
 function isBusy() {
   const busyPlayer = ['playing', 'loading', 'buffering'].includes(player.getState().status);
   const engineState = browserEngine?.status().state;
-  return busyPlayer || engineState === 'downloading' || engineState === 'loading';
+  return busyPlayer || preview != null || engineState === 'downloading' || engineState === 'loading';
+}
+
+// ---------- Settings → Preview ----------
+// Generated with this document's engine (no second model in the options page), at "now"
+// priority, and played on its own <audio> element. The service worker pauses reading first.
+
+const previewAudio = document.getElementById('audio-preview');
+let preview = null; // {controller, url} while a preview is generated or plays
+
+function stopPreview() {
+  if (!preview) return;
+  preview.controller.abort(new DOMException('Preview stopped', 'AbortError'));
+  previewAudio.pause();
+  previewAudio.removeAttribute('src');
+  previewAudio.load();
+  if (preview.url) URL.revokeObjectURL(preview.url);
+  preview = null;
+  checkIdle();
+}
+
+previewAudio.addEventListener('ended', stopPreview);
+
+/** -> {ok: true, provider, voice, fallback} once it plays, {ok: false, error} or {ok: false, aborted: true}. */
+async function playPreview({ voice, text }) {
+  stopPreview();
+  const current = { controller: new AbortController(), url: null };
+  preview = current;
+  checkIdle();
+  try {
+    const result = await fetchSpeech(String(text ?? ''), {
+      provider: voice?.provider,
+      voice: voice?.voice,
+      priority: 'now',
+      requestId: crypto.randomUUID(),
+      signal: current.controller.signal,
+    });
+    if (preview !== current) return { ok: false, aborted: true };
+    current.url = URL.createObjectURL(result.blob);
+    previewAudio.src = current.url;
+    previewAudio.playbackRate = player.playbackRate; // as it will sound while reading
+    await previewAudio.play();
+    return { ok: true, provider: result.provider, voice: result.voice ?? null, fallback: Boolean(result.fallback) };
+  } catch (err) {
+    if (current.controller.signal.aborted) return { ok: false, aborted: true };
+    if (preview === current) stopPreview();
+    return { ok: false, error: toErrorInfo(err) };
+  }
 }
 
 function checkIdle() {
@@ -179,11 +226,18 @@ listen(Target.OFFSCREEN, async ({ type, payload }) => {
       break;
     }
     case MessageType.PLAYER_PLAY:
+      stopPreview(); // reading takes over the speakers
       player.play(); // progress arrives as events
       break;
     case MessageType.PLAYER_RESUME:
+      stopPreview();
       player.resume();
       break;
+    case MessageType.PLAYER_PREVIEW:
+      return playPreview(payload);
+    case MessageType.PLAYER_PREVIEW_STOP:
+      stopPreview();
+      return { ok: true };
     case MessageType.PLAYER_PAUSE:
       player.pause();
       break;

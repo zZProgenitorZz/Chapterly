@@ -32,6 +32,10 @@ export const MessageType = Object.freeze({
   // remembered chunk) without playing, if the site permission is granted: {tabId}
   PREPARE_CHAPTER: 'PREPARE_CHAPTER',
   CLEAR_AUDIO_CACHE: 'CLEAR_AUDIO_CACHE', // options page: delete the persistent audio cache
+  // options page, in-browser engine: play a voice sample in the offscreen document {voice: {provider,
+  // voice}, text}. Pauses reading first. -> PLAYER_PREVIEW's answer plus {pausedReading}
+  PREVIEW_VOICE: 'PREVIEW_VOICE',
+  PREVIEW_STOP: 'PREVIEW_STOP', // options page: stop that sample
   // offscreen: status of the in-browser engine {status: {state, loaded?, total?, device?, slow, error?}}.
   // The service worker keeps it in chrome.storage.session (KEY_ENGINE_STATUS) for the popup and options page.
   ENGINE_STATUS: 'ENGINE_STATUS',
@@ -59,6 +63,10 @@ export const MessageType = Object.freeze({
   PLAYER_NEXT_PARAGRAPH: 'PLAYER_NEXT_PARAGRAPH',
   PLAYER_PREVIOUS_PARAGRAPH: 'PLAYER_PREVIOUS_PARAGRAPH',
   PLAYER_SET_RATE: 'PLAYER_SET_RATE', // {rate}
+  // {voice: {provider, voice}, text}: generate at "now" priority and play on a separate <audio>.
+  // -> {ok: true, provider, voice, fallback} | {ok: false, error} | {ok: false, aborted: true}
+  PLAYER_PREVIEW: 'PLAYER_PREVIEW',
+  PLAYER_PREVIEW_STOP: 'PLAYER_PREVIEW_STOP',
   PLAYER_GET_STATE: 'PLAYER_GET_STATE',
   PLAYER_IS_IDLE: 'PLAYER_IS_IDLE', // -> {idle}: nothing playing, loading or downloading
 

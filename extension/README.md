@@ -188,7 +188,7 @@ Chapterly remembers where you are in each novel, in `chrome.storage.local` under
 
 ## Choosing a voice
 
-**In browser mode** the list holds Kokoro's 28 English voices ("Kokoro (in browser)", default `af_heart`, "Heart (US, female)"). It's built locally from a static list in `src/engine/voice-catalog.js`, in the same shape as `GET /api/voices`, so listing voices never loads the model. The choice is stored as `browserVoice`. The popup shows, for example, **Voice: Heart (Kokoro, in browser)**. **Preview** in Settings runs its own copy of the engine in a worker of the options page.
+**In browser mode** the list holds Kokoro's 28 English voices ("Kokoro (in browser)", default `af_heart`, "Heart (US, female)"). It's built locally from a static list in `src/engine/voice-catalog.js`, in the same shape as `GET /api/voices`, so listing voices never loads the model. The choice is stored as `browserVoice`. The popup shows, for example, **Voice: Heart (Kokoro, in browser)**. **Preview** in Settings is generated and played by the offscreen document with the engine it already has (`PREVIEW_VOICE` → `PLAYER_PREVIEW`, on its own `<audio>` element at `now` priority), so no second model is loaded; reading is paused first ("Paused reading to play the preview"). Progress comes from the same engine status as the popup. With Own server the options page fetches the sample itself.
 
 **In Own server mode** the voice list comes from the backend (`GET /api/voices`), grouped by provider:
 - **Kokoro (local)** is the default. Its default voice is `af_heart`, "Heart (US, female)".

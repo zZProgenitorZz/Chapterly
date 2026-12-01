@@ -209,6 +209,11 @@ listen(Target.BACKGROUND, async ({ type, payload }, sender) => {
       return commandQueue(() => prepareChapter(payload.tabId));
     case MessageType.CLEAR_AUDIO_CACHE:
       return clearAudioCache();
+    case MessageType.PREVIEW_VOICE:
+      return previewVoice(payload);
+    case MessageType.PREVIEW_STOP:
+      if (await hasOffscreen()) await toOffscreen(MessageType.PLAYER_PREVIEW_STOP);
+      return { ok: true };
     case MessageType.ENGINE_STATUS:
       // From the offscreen document (no chrome.storage there); the popup and options page watch it.
       await chrome.storage.session.set({ [KEY_ENGINE_STATUS]: payload.status ?? null });
@@ -549,6 +554,24 @@ async function prepareChapter(tabId) {
     startIndex,
   });
   return { ok: true, startIndex };
+}
+
+/**
+ * Settings > Preview with the in-browser engine: the offscreen document generates and plays the
+ * sample with its own engine, so no second model is loaded. Reading is paused first. Only that
+ * part runs in the command queue: the generation itself (seconds, or a first download) must not
+ * hold up play/pause.
+ */
+async function previewVoice({ voice, text }) {
+  const pausedReading = await commandQueue(async () => {
+    await ensureOffscreen();
+    const state = await toOffscreen(MessageType.PLAYER_GET_STATE);
+    if (!['playing', 'loading', 'buffering'].includes(state?.status)) return false;
+    await toOffscreen(MessageType.PLAYER_PAUSE);
+    return true;
+  });
+  const result = await toOffscreen(MessageType.PLAYER_PREVIEW, { voice, text });
+  return { ...result, pausedReading };
 }
 
 /** Settings > "Clear audio cache". */

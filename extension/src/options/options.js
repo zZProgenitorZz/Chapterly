@@ -16,7 +16,6 @@ import { createAudioStore } from '../player/audio-store.js';
 import { KEY_ENGINE_STATUS, MessageType, toBackground } from '../shared/messages.js';
 import { originPattern } from '../background/navigation.js';
 import { browserCatalog } from '../engine/voice-catalog.js';
-import { createBrowserEngine } from '../engine/browser-engine.js';
 import { formatDownload } from '../engine/download-progress.js';
 import { DTYPE_FOR_DEVICE, MODEL_FILES, clearModelCache, isModelCached, likelyDevice } from '../engine/model-cache.js';
 
@@ -45,7 +44,7 @@ let engine = DEFAULTS.engine;
 let catalog = null;
 let previewUrl = null;
 let previewAbort = null;
-let previewEngine = null; // in-browser engine of this page, only started by Preview
+let browserPreviewPending = false; // a browser-engine preview is being generated in the offscreen document
 
 function show(el, text, kind) {
   el.textContent = text;
@@ -127,8 +126,6 @@ async function showEngineInfo(status) {
 document.getElementById('remove-model').addEventListener('click', async () => {
   const modelMessage = document.getElementById('model-message');
   try {
-    previewEngine?.dispose();
-    previewEngine = null;
     await clearModelCache();
     show(modelMessage, 'Removed. It is downloaded again the next time you read.', 'ok');
   } catch (err) {
@@ -138,33 +135,65 @@ document.getElementById('remove-model').addEventListener('click', async () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'session' && KEY_ENGINE_STATUS in changes) void showEngineInfo(changes[KEY_ENGINE_STATUS].newValue);
+  if (area === 'session' && KEY_ENGINE_STATUS in changes) {
+    const status = changes[KEY_ENGINE_STATUS].newValue;
+    void showEngineInfo(status);
+    if (browserPreviewPending) showPreviewProgress(status);
+  }
   if (area === 'sync' && 'engine' in changes) {
     renderEngine(changes.engine.newValue ?? DEFAULTS.engine);
     void loadVoices();
   }
 });
 
-/** The browser engine for Preview, in a worker of this page (the player's lives in the offscreen document). */
-function getPreviewEngine() {
-  if (previewEngine) return previewEngine;
-  previewEngine = createBrowserEngine({
-    createWorker: () => new Worker(new URL('../engine/kokoro-worker.js', import.meta.url), { type: 'module' }),
-  });
-  previewEngine.onStatus((status) => {
-    if (status.state === 'downloading') show(voiceMessage, `Downloading the voice: ${formatDownload(status)}`, 'info');
-    else if (status.state === 'loading') show(voiceMessage, 'Loading voice…', 'info');
-    else if (status.state === 'ready') show(voiceMessage, 'Generating preview…', 'info');
-  });
-  return previewEngine;
+/** Engine status (from the offscreen document) while a browser-engine preview is pending. */
+function showPreviewProgress(status) {
+  if (status?.state === 'downloading') show(voiceMessage, `Downloading the voice: ${formatDownload(status)}`, 'info');
+  else if (status?.state === 'loading') show(voiceMessage, 'Loading voice…', 'info');
+  else if (status?.state === 'ready') show(voiceMessage, 'Generating preview…', 'info');
 }
 
-/** fetchSpeech of the engine that owns the selection. */
-async function previewSpeech(selection, signal) {
-  if (selection.provider === 'browser') return getPreviewEngine().fetchSpeech(SAMPLE, { signal, voice: selection.voice });
-  const { backendUrl, apiToken } = await getSettings();
-  return fetchFromServer(SAMPLE, { baseUrl: backendUrl, apiToken, signal, ...selection });
+/**
+ * In-browser engine: the offscreen document generates and plays the sample with the engine it
+ * already has (no second model here). It pauses reading first and says so.
+ */
+async function previewInBrowser(selection) {
+  browserPreviewPending = true;
+  try {
+    const result = await toBackground(MessageType.PREVIEW_VOICE, { voice: selection, text: SAMPLE });
+    if (result?.aborted) return;
+    const paused = result?.pausedReading ? 'Paused reading to play the preview. ' : '';
+    if (!result?.ok) {
+      show(voiceMessage, paused + describeError(result?.error ?? { message: result?.error }), 'error');
+      return;
+    }
+    show(voiceMessage, `${paused}Playing: ${describeVoice(result, catalog).replace(/^Voice: /, '')}`, 'ok');
+  } finally {
+    browserPreviewPending = false;
+  }
 }
+
+/** Own server: fetched and played by this page, as before. */
+async function previewFromServer(selection) {
+  previewAbort?.abort();
+  previewAbort = new AbortController();
+  try {
+    const { backendUrl, apiToken } = await getSettings();
+    const result = await fetchFromServer(SAMPLE, { baseUrl: backendUrl, apiToken, signal: previewAbort.signal, ...selection });
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(result.blob);
+    previewAudio.src = previewUrl;
+    await previewAudio.play();
+    show(voiceMessage, `Playing: ${describeVoice(result, catalog).replace(/^Voice: /, '')}`, result.fallback ? 'error' : 'ok');
+  } catch (err) {
+    if (err?.name !== 'AbortError') show(voiceMessage, describeError(toErrorInfo(err)), 'error');
+  }
+}
+
+// Leaving the page stops a preview that's still playing in the offscreen document.
+window.addEventListener('pagehide', () => {
+  if (engine === 'browser') toBackground(MessageType.PREVIEW_STOP).catch(() => {});
+});
 
 /** Fills the voice select: locally in browser mode, from GET /api/voices for a server. On failure the stored choice is kept. */
 async function loadVoices() {
@@ -208,19 +237,13 @@ voiceSelect.addEventListener('change', async () => {
 previewButton.addEventListener('click', async () => {
   const selection = parseVoiceKey(voiceSelect.value);
   if (!selection) return;
-  previewAbort?.abort();
-  previewAbort = new AbortController();
   previewButton.disabled = true;
   show(voiceMessage, 'Generating preview…', 'info');
   try {
-    const result = await previewSpeech(selection, previewAbort.signal);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(result.blob);
-    previewAudio.src = previewUrl;
-    await previewAudio.play();
-    show(voiceMessage, `Playing: ${describeVoice(result, catalog).replace(/^Voice: /, '')}`, result.fallback ? 'error' : 'ok');
+    if (selection.provider === 'browser') await previewInBrowser(selection);
+    else await previewFromServer(selection);
   } catch (err) {
-    if (err?.name !== 'AbortError') show(voiceMessage, describeError(toErrorInfo(err)), 'error');
+    show(voiceMessage, String(err?.message ?? err), 'error');
   } finally {
     previewButton.disabled = false;
   }
