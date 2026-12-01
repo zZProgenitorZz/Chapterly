@@ -62,7 +62,7 @@ Settings → **Voice engine → In your browser (recommended)** is the default f
 
 **Offscreen lifetime.**
 - The offscreen document is created with the `AUDIO_PLAYBACK` and `WORKERS` reasons. `WORKERS` has no automatic close, so a first download of several minutes isn't cut off after Chrome's 30 seconds without audio.
-- The document asks the service worker to close it (`OFFSCREEN_IDLE`) after 30 seconds in which nothing plays, loads or downloads, so after a long pause it closes as before.
+- The document asks the service worker to close it (`OFFSCREEN_IDLE`) once nothing has played, loaded or downloaded for a while (`idleDelay()` in `src/offscreen/idle-delay.js`). While paused with the in-browser model loaded that is 5 minutes, so resuming after a short break needs no model reload (several seconds on WebGPU). In every other case it is 30 seconds, as before, so the memory (hundreds of MB) is given back quickly.
 - On the next command the session is restored. The model is reloaded from the cache ("Loading voice…"), not downloaded again.
 
 **No remote code.** The extension pages' CSP is `script-src 'self' 'wasm-unsafe-eval'`. Everything executable (kokoro-js, transformers.js, ONNX Runtime and its `.wasm`) is in `vendor/`, and the worker points ONNX Runtime's `wasmPaths` there instead of its CDN default. Only model data is downloaded.
@@ -357,6 +357,8 @@ Test files:
   - status events, and the "slower than real time" flag (which counts the playback rate).
 - `tts-queue.test.js`: the worker's queue as a pure module: one at a time, `now` before `prefetch`, FIFO within a priority, cancel while waiting, cancelling the running job aborts its signal so it stops at its next step, errors.
 - `engine-helpers.test.js`: 16-bit WAV encoding, download progress over several files, the local voice catalog (English only, labels and order like the backend, renders with `renderVoiceOptions`), model cache detection and removal, the device guess.
+- `engine-errors.test.js`: which errors are downloads (a fetch `TypeError`, "Failed to fetch", transformers.js's file errors) and keep WebGPU, which come from WebGPU or ONNX Runtime (device lost, a failed session run) and switch to WASM, and that out of memory never switches.
+- `idle-delay.test.js`: the offscreen document's idle timer: 5 minutes while paused with the model loaded, 30 seconds otherwise.
 - `audio-cache.test.js`: the fixed and size-based prefetch windows; the current chunk first at priority `now` (also with a prefetch in flight); prefetches waiting for it and running one at a time; the back buffer (5 chunks or 2000 characters) and the kept chunks after a backward seek; aborting only far requests; retry with a new request id; the persistent store (hit, write, fallback not stored, failures ignored). Uses a mock fetch.
 - `audio-store.test.js`: the persistent audio cache on a fake Cache Storage: keys, put/get, WAV chunks keeping their content type, no fallback audio, LRU eviction above the limit, the index across instances and its rebuild, clear.
 - `tts-client-cancel.test.js`: the `X-Chapterly-*` headers, the `DELETE` on abort (and none without an id or after the response), errors of the `DELETE` ignored.

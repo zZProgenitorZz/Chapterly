@@ -14,7 +14,8 @@
 // Lifetime: the document is created with the AUDIO_PLAYBACK and WORKERS reasons. WORKERS has
 // no automatic close, so Chrome's "closed after ~30 s without audio" no longer applies and a
 // first model download (minutes) is not cut off. This document asks to be closed itself
-// (OFFSCREEN_IDLE) after IDLE_CLOSE_MS in which nothing plays, loads or downloads, as before.
+// (OFFSCREEN_IDLE) once nothing has played, loaded or downloaded for idleDelay(): 30 s as
+// before, or 5 minutes while paused with the in-browser model loaded (see idle-delay.js).
 // Finished chunks are kept in the persistent audio cache (Cache Storage, see audio-store.js)
 // and the model files in the browser's cache, so a new document only reloads them.
 
@@ -23,6 +24,7 @@ import { fetchSpeech as fetchFromServer, toErrorInfo } from '../player/tts-clien
 import { createAudioStore } from '../player/audio-store.js';
 import { createBrowserEngine } from '../engine/browser-engine.js';
 import { PREPARED_TTL_MS } from '../background/navigation.js';
+import { idleDelay } from './idle-delay.js';
 import { BROWSER_PROVIDER, DEFAULTS } from '../shared/settings.js';
 import { MessageType, Target, broadcast, listen } from '../shared/messages.js';
 
@@ -33,9 +35,8 @@ let preparedTimer = null;
 let browserEngine = null;
 const audioStore = createAudioStore();
 
-/** Nothing playing, loading or downloading for this long: ask the service worker to close us. */
-const IDLE_CLOSE_MS = 30_000;
 let idleTimer = null;
+let idleTimerDelay = 0; // the idleDelay() the running timer was started with
 
 /** The in-browser engine; its worker starts with the first request. */
 function getBrowserEngine() {
@@ -126,16 +127,22 @@ async function playPreview({ voice, text }) {
   }
 }
 
+/** (Re)starts or stops the idle timer. Called on every player event and engine status change. */
 function checkIdle() {
   if (isBusy()) {
     clearTimeout(idleTimer);
     idleTimer = null;
     return;
   }
-  idleTimer ??= setTimeout(() => {
+  const delay = idleDelay({ playerStatus: player.getState().status, engineState: browserEngine?.status().state });
+  if (idleTimer && delay === idleTimerDelay) return;
+  // Idle now, or idle in another way (paused -> stopped): start over with the matching delay.
+  clearTimeout(idleTimer);
+  idleTimerDelay = delay;
+  idleTimer = setTimeout(() => {
     idleTimer = null;
     if (!isBusy()) void broadcast(Target.BACKGROUND, MessageType.OFFSCREEN_IDLE);
-  }, IDLE_CLOSE_MS);
+  }, delay);
 }
 checkIdle();
 
