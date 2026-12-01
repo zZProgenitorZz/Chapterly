@@ -1,36 +1,102 @@
-// Offscreen document: owns the Player and fetches audio from the backend itself
-// (runtime messaging only carries JSON, so audio never travels through it).
-// Offscreen documents only get chrome.runtime: no chrome.storage. Settings arrive
-// with PLAYER_LOAD (backend URL, API token, voice), PLAYER_SET_VOICE and PLAYER_SET_API_TOKEN, and state goes back to
-// the service worker as PLAYER_EVENT.
+// Offscreen document: owns the Player and fetches audio itself (runtime messaging only
+// carries JSON, so audio never travels through it). Two engines produce the audio:
+// - 'browser': Kokoro in a worker of this document (src/engine/), started lazily on the
+//   first browser request and kept while this document lives;
+// - 'server': the Chapterly backend over HTTP (tts-client.js).
+// Each request goes to the engine of its voice selection ({provider: 'browser'} = browser),
+// so requests made before an engine switch never reach the wrong engine.
 //
-// Finished chunks are also kept in the persistent audio cache (Cache Storage, see
-// audio-store.js), which outlives this document: Chrome closes it after ~30 s of silence.
+// Offscreen documents only get chrome.runtime: no chrome.storage. Settings arrive with
+// PLAYER_LOAD / PLAYER_PREPARE (engine, backend URL, API token, voice), PLAYER_SET_VOICE and
+// PLAYER_SET_API_TOKEN. Player state goes back to the service worker as PLAYER_EVENT, the
+// browser engine's status (download progress, device) as ENGINE_STATUS.
+//
+// Lifetime: the document is created with the AUDIO_PLAYBACK and WORKERS reasons. WORKERS has
+// no automatic close, so Chrome's "closed after ~30 s without audio" no longer applies and a
+// first model download (minutes) is not cut off. This document asks to be closed itself
+// (OFFSCREEN_IDLE) after IDLE_CLOSE_MS in which nothing plays, loads or downloads, as before.
+// Finished chunks are kept in the persistent audio cache (Cache Storage, see audio-store.js)
+// and the model files in the browser's cache, so a new document only reloads them.
 
 import { Player } from '../player/player.js';
-import { fetchSpeech } from '../player/tts-client.js';
+import { fetchSpeech as fetchFromServer } from '../player/tts-client.js';
 import { createAudioStore } from '../player/audio-store.js';
+import { createBrowserEngine } from '../engine/browser-engine.js';
 import { PREPARED_TTL_MS } from '../background/navigation.js';
-import { DEFAULTS } from '../shared/settings.js';
+import { BROWSER_PROVIDER, DEFAULTS } from '../shared/settings.js';
 import { MessageType, Target, broadcast, listen } from '../shared/messages.js';
 
+let engine = DEFAULTS.engine; // as last sent by the service worker
 let backendUrl = DEFAULTS.backendUrl;
 let apiToken = ''; // X-Chapterly-Token, if the backend requires one
 let preparedTimer = null;
+let browserEngine = null;
 const audioStore = createAudioStore();
+
+/** Nothing playing, loading or downloading for this long: ask the service worker to close us. */
+const IDLE_CLOSE_MS = 30_000;
+let idleTimer = null;
+
+/** The in-browser engine; its worker starts with the first request. */
+function getBrowserEngine() {
+  if (browserEngine) return browserEngine;
+  browserEngine = createBrowserEngine({
+    createWorker: () => new Worker(new URL('../engine/kokoro-worker.js', import.meta.url), { type: 'module' }),
+    getPlaybackRate: () => player.playbackRate,
+  });
+  browserEngine.onStatus((status) => {
+    void broadcast(Target.BACKGROUND, MessageType.ENGINE_STATUS, { status });
+    checkIdle();
+  });
+  return browserEngine;
+}
+
+/** fetchSpeech of the engine that owns this voice selection. Same contract for both. */
+function fetchSpeech(text, options) {
+  if (options?.provider === BROWSER_PROVIDER) {
+    const { signal, requestId, priority, voice } = options;
+    return getBrowserEngine().fetchSpeech(text, { signal, requestId, priority, voice });
+  }
+  return fetchFromServer(text, { ...options, baseUrl: backendUrl, apiToken });
+}
 
 const player = new Player({
   audios: [document.getElementById('audio-a'), document.getElementById('audio-b')],
   // The player adds {provider, voice} of the current selection, a request id and a
   // priority to every request.
-  fetchSpeech: (text, options) => fetchSpeech(text, { ...options, baseUrl: backendUrl, apiToken }),
+  fetchSpeech,
   audioStore,
   onEvent: ({ type, data, state }) => {
     void broadcast(Target.BACKGROUND, MessageType.PLAYER_EVENT, { event: type, data: data ?? null, state });
+    checkIdle();
   },
 });
 
+/** Playing, waiting for audio, or downloading/loading the model. */
+function isBusy() {
+  const busyPlayer = ['playing', 'loading', 'buffering'].includes(player.getState().status);
+  const engineState = browserEngine?.status().state;
+  return busyPlayer || engineState === 'downloading' || engineState === 'loading';
+}
+
+function checkIdle() {
+  if (isBusy()) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    return;
+  }
+  idleTimer ??= setTimeout(() => {
+    idleTimer = null;
+    if (!isBusy()) void broadcast(Target.BACKGROUND, MessageType.OFFSCREEN_IDLE);
+  }, IDLE_CLOSE_MS);
+}
+checkIdle();
+
+// A new document has no model loaded: drop a stale "ready" from the last one.
+void broadcast(Target.BACKGROUND, MessageType.ENGINE_STATUS, { status: { state: 'idle', slow: false } });
+
 function applySettings(payload) {
+  if (payload.engine) engine = payload.engine;
   if (payload.backendUrl) backendUrl = payload.backendUrl;
   if ('apiToken' in payload) apiToken = payload.apiToken || '';
   if (payload.playbackRate != null) player.playbackRate = payload.playbackRate;
@@ -68,8 +134,6 @@ async function warmPersistentCache(text, selection) {
   if (await audioStore.get(sel, text)) return;
   try {
     const result = await fetchSpeech(text, {
-      baseUrl: backendUrl,
-      apiToken,
       provider: sel?.provider,
       voice: sel?.voice,
       requestId: crypto.randomUUID(),
@@ -107,9 +171,13 @@ listen(Target.OFFSCREEN, async ({ type, payload }) => {
     case MessageType.PLAYER_SET_API_TOKEN:
       apiToken = payload.apiToken || '';
       break;
-    case MessageType.PLAYER_SET_VOICE:
-      player.setVoice(payload); // restarts the current chunk if playing or paused
+    case MessageType.PLAYER_SET_VOICE: {
+      // {provider, voice, engine}: also sent when the engine is switched in Settings.
+      const { engine: nextEngine, ...selection } = payload;
+      applySettings({ engine: nextEngine });
+      player.setVoice(selection); // restarts the current chunk if playing or paused
       break;
+    }
     case MessageType.PLAYER_PLAY:
       player.play(); // progress arrives as events
       break;
@@ -142,6 +210,8 @@ listen(Target.OFFSCREEN, async ({ type, payload }) => {
       break;
     case MessageType.PLAYER_GET_STATE:
       break;
+    case MessageType.PLAYER_IS_IDLE:
+      return { idle: !isBusy() };
     default:
       throw new Error(`Unknown offscreen message: ${type}`);
   }

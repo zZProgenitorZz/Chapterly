@@ -7,7 +7,13 @@
 // "Read chapter", the popup's warm-up, tab navigation) runs through one serial queue, so
 // a burst of commands after a long pause restores the session once.
 
-import { chunkIndexForParagraph, chunkIndexForPosition, chunkParagraphs, splitIntoChunks } from '../shared/chunker.js';
+import {
+  chunkIndexForParagraph,
+  chunkIndexForPosition,
+  chunkOptionsFor,
+  chunkParagraphs,
+  splitIntoChunks,
+} from '../shared/chunker.js';
 import { createChapterFlow } from './chapter-flow.js';
 import { contentScriptsPresent, ensureContentScripts } from './inject.js';
 import { isHttpUrl, isSessionFor, originPattern, usablePrepared } from './navigation.js';
@@ -16,8 +22,9 @@ import { CONTENT_SCRIPT_FILES } from '../content/extractors/registry.js';
 import { createAudioStore } from '../player/audio-store.js';
 import { createSerialQueue } from '../shared/serial.js';
 import { controlsStateFrom, createControlsNotifier } from './controls-state.js';
-import { VOICE_KEYS, getSettings, getVoiceSelection, saveSettings, stepRate } from '../shared/settings.js';
+import { VOICE_KEYS, getSettings, runSettingsMigration, saveSettings, stepRate, voiceSelectionFor } from '../shared/settings.js';
 import {
+  KEY_ENGINE_STATUS,
   MessageType,
   PlayerCommand,
   Target,
@@ -70,7 +77,9 @@ const chapterFlow = createChapterFlow({
 
 // ---------- setup ----------
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  // Fresh installs use the in-browser engine; installs from before 0.6.0 keep the backend.
+  runSettingsMigration(details).catch((err) => console.error('[chapterly] settings migration', err));
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU_READ_SELECTION, title: 'Read aloud with Chapterly', contexts: ['selection'] });
     chrome.contextMenus.create({
@@ -141,7 +150,20 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function applyVoiceSelection() {
   if (!(await hasOffscreen())) return;
-  await toOffscreen(MessageType.PLAYER_SET_VOICE, await getVoiceSelection());
+  const settings = await getSettings();
+  await toOffscreen(MessageType.PLAYER_SET_VOICE, { ...voiceSelectionFor(settings), engine: settings.engine });
+}
+
+/** What the offscreen player needs from the settings: engine, backend, voice, speed. */
+async function playerSettings() {
+  const settings = await getSettings();
+  const { engine, backendUrl, apiToken, playbackRate } = settings;
+  return { engine, backendUrl, apiToken, playbackRate, voice: voiceSelectionFor(settings) };
+}
+
+/** Chunks for a chapter or selection: the in-browser engine starts with a smaller first chunk. */
+async function chunkOptions() {
+  return chunkOptionsFor((await getSettings()).engine);
 }
 
 async function applyApiToken(apiToken) {
@@ -187,6 +209,13 @@ listen(Target.BACKGROUND, async ({ type, payload }, sender) => {
       return commandQueue(() => prepareChapter(payload.tabId));
     case MessageType.CLEAR_AUDIO_CACHE:
       return clearAudioCache();
+    case MessageType.ENGINE_STATUS:
+      // From the offscreen document (no chrome.storage there); the popup and options page watch it.
+      await chrome.storage.session.set({ [KEY_ENGINE_STATUS]: payload.status ?? null });
+      return { ok: true };
+    case MessageType.OFFSCREEN_IDLE:
+      void commandQueue(closeIdleOffscreen).catch((err) => console.error('[chapterly] closing offscreen', err));
+      return { ok: true };
     case MessageType.NEXT_CHAPTER: {
       const session = await getActiveSession();
       return { ok: true, result: await chapterFlow.goToNext(session) };
@@ -229,13 +258,27 @@ async function ensureOffscreen() {
   creatingOffscreen ??= chrome.offscreen
     .createDocument({
       url: OFFSCREEN_PATH,
-      reasons: ['AUDIO_PLAYBACK'],
-      justification: 'Plays the speech audio returned by the Chapterly backend.',
+      // WORKERS: the in-browser voice engine runs in a worker. That reason has no automatic
+      // close, so a long first model download is not cut off after 30 s without audio; the
+      // document asks to be closed itself when idle (OFFSCREEN_IDLE).
+      reasons: ['AUDIO_PLAYBACK', 'WORKERS'],
+      justification: 'Plays the speech audio and runs the in-browser voice engine in a worker.',
     })
     .finally(() => {
       creatingOffscreen = null;
     });
   await creatingOffscreen;
+}
+
+/**
+ * The offscreen document reported 30 s without playback or model loading. Runs in the command
+ * queue, and asks again first, so a command that arrived meanwhile keeps it open.
+ */
+async function closeIdleOffscreen() {
+  if (!(await hasOffscreen())) return;
+  const answer = await toOffscreen(MessageType.PLAYER_IS_IDLE).catch(() => null);
+  if (!answer?.idle) return;
+  await chrome.offscreen.closeDocument();
 }
 
 /**
@@ -258,14 +301,14 @@ async function ensurePlayerSession() {
 
 /** Recreated offscreen document = empty player: reload the session where it was (paused if it was paused). */
 async function restoreSessionIfNeeded(state) {
-  const [session, snapshot, { backendUrl, apiToken, provider, voice, playbackRate }] = await Promise.all([
+  const [session, snapshot, { engine, backendUrl, apiToken, voice, playbackRate }] = await Promise.all([
     getActiveSession(),
     getPlayerSnapshot(),
-    getSettings(),
+    playerSettings(),
   ]);
   knownActiveSessionId = session?.sessionId ?? null;
-  const payload = buildRestorePayload(session, state, snapshot, backendUrl, { provider, voice }, playbackRate);
-  if (payload) await toOffscreen(MessageType.PLAYER_LOAD, { ...payload, apiToken });
+  const payload = buildRestorePayload(session, state, snapshot, backendUrl, voice, playbackRate);
+  if (payload) await toOffscreen(MessageType.PLAYER_LOAD, { ...payload, engine, apiToken });
 }
 
 // ---------- starting sessions ----------
@@ -278,13 +321,9 @@ async function startSession(session, { startIndex = 0 } = {}) {
   const saved = await saveActiveSession({ ...session, currentIndex: startIndex, createdAt: Date.now() });
   knownActiveSessionId = saved.sessionId;
   await ensureOffscreen();
-  const { backendUrl, apiToken, provider, voice, playbackRate } = await getSettings();
   await toOffscreen(MessageType.PLAYER_LOAD, {
     session: toPlayerSession(saved),
-    backendUrl,
-    apiToken,
-    voice: { provider, voice },
-    playbackRate,
+    ...(await playerSettings()),
     startIndex,
   });
   await toOffscreen(MessageType.PLAYER_PLAY);
@@ -406,8 +445,8 @@ async function extractChapter(tabId) {
   return { ok: true, doc };
 }
 
-/** A chapter session (not saved) for an extracted chapter. */
-function chapterSession(doc, tabId, chunks = chunkParagraphs(doc.paragraphs), sessionId = crypto.randomUUID()) {
+/** A chapter session (not saved) for an extracted chapter, split into `chunks`. */
+function chapterSession(doc, tabId, chunks, sessionId = crypto.randomUUID()) {
   return {
     sessionId,
     kind: 'chapter',
@@ -429,7 +468,9 @@ function chapterSession(doc, tabId, chunks = chunkParagraphs(doc.paragraphs), se
  * offscreen player keeps the audio it already has.
  */
 async function startChapter(doc, tabId, { startParagraph = 0, prepared = null } = {}) {
-  const session = prepared ? chapterSession(doc, tabId, prepared.chunks, prepared.sessionId) : chapterSession(doc, tabId);
+  const session = prepared
+    ? chapterSession(doc, tabId, prepared.chunks, prepared.sessionId)
+    : chapterSession(doc, tabId, chunkParagraphs(doc.paragraphs, await chunkOptions()));
   const startIndex = Math.max(0, chunkIndexForParagraph(session.chunks, startParagraph));
   return startSession(session, { startIndex });
 }
@@ -496,19 +537,15 @@ async function prepareChapter(tabId) {
   const extracted = await extractChapter(tabId);
   if (!extracted.ok) return extracted;
   const { doc } = extracted;
-  const session = chapterSession(doc, tabId);
+  const session = chapterSession(doc, tabId, chunkParagraphs(doc.paragraphs, await chunkOptions()));
   const offer = resumeOffer(await positions().findForUrl(doc.url), doc.paragraphs.length);
   const startIndex = offer ? Math.max(0, chunkIndexForParagraph(session.chunks, offer.paragraphIndex)) : 0;
   await savePreparedChapter({ tabId, url: tab.url, preparedAt: Date.now(), doc, session, startIndex });
 
   await ensureOffscreen();
-  const { backendUrl, apiToken, provider, voice, playbackRate } = await getSettings();
   await toOffscreen(MessageType.PLAYER_PREPARE, {
     session: toPlayerSession(session),
-    backendUrl,
-    apiToken,
-    voice: { provider, voice },
-    playbackRate,
+    ...(await playerSettings()),
     startIndex,
   });
   return { ok: true, startIndex };
@@ -595,7 +632,7 @@ async function getSelectionFromTab(tabId, frameId) {
 }
 
 async function startSelectionSession(text, tab) {
-  const chunks = splitIntoChunks(text);
+  const chunks = splitIntoChunks(text, await chunkOptions());
   if (chunks.length === 0) return { ok: false, error: 'NO_SELECTION' };
   await startSession({
     sessionId: crypto.randomUUID(),

@@ -18,6 +18,20 @@ export const DEFAULT_CHUNK_OPTIONS = Object.freeze({
   firstChunkMaxChars: 400, // small first chunk = fast start
 });
 
+/**
+ * Chunk options per engine. The in-browser engine generates slower than the backend, so its
+ * first chunk is smaller for a fast start.
+ */
+export const ENGINE_CHUNK_OPTIONS = Object.freeze({
+  server: DEFAULT_CHUNK_OPTIONS,
+  browser: Object.freeze({ maxChars: 600, firstChunkMaxChars: 200 }),
+});
+
+/** Chunk options for 'browser' or 'server' (the defaults for anything else). */
+export function chunkOptionsFor(engine) {
+  return ENGINE_CHUNK_OPTIONS[engine] ?? DEFAULT_CHUNK_OPTIONS;
+}
+
 // A sentence ends with . ! ? or … optionally followed by closing quotes/brackets, then space.
 const SENTENCE_END = /(?<=[.!?…]+["'”’»)\]]*)\s+/u;
 const SPEAKABLE = /[\p{L}\p{N}]/u;

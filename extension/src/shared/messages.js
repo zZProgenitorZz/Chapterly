@@ -3,6 +3,9 @@
 // chrome.runtime.sendMessage is a broadcast, so every listener must ignore
 // messages whose target is not its own (and must not return true for them).
 
+/** chrome.storage.session key of the in-browser engine's last status (see ENGINE_STATUS). */
+export const KEY_ENGINE_STATUS = 'engineStatus';
+
 export const Target = Object.freeze({
   BACKGROUND: 'background',
   OFFSCREEN: 'offscreen',
@@ -29,17 +32,22 @@ export const MessageType = Object.freeze({
   // remembered chunk) without playing, if the site permission is granted: {tabId}
   PREPARE_CHAPTER: 'PREPARE_CHAPTER',
   CLEAR_AUDIO_CACHE: 'CLEAR_AUDIO_CACHE', // options page: delete the persistent audio cache
+  // offscreen: status of the in-browser engine {status: {state, loaded?, total?, device?, slow, error?}}.
+  // The service worker keeps it in chrome.storage.session (KEY_ENGINE_STATUS) for the popup and options page.
+  ENGINE_STATUS: 'ENGINE_STATUS',
+  // offscreen: nothing played, loaded or downloaded for 30 s; close the document if still idle
+  OFFSCREEN_IDLE: 'OFFSCREEN_IDLE',
 
   // -> offscreen
-  // {session, backendUrl, apiToken, voice: {provider, voice}, playbackRate, startIndex?, startTime?,
-  //  startPaused?, autoplay?}
+  // {session, engine: 'browser'|'server', backendUrl, apiToken, voice: {provider, voice}, playbackRate,
+  //  startIndex?, startTime?, startPaused?, autoplay?}
   PLAYER_LOAD: 'PLAYER_LOAD',
   // like PLAYER_LOAD, but only warms up: loads the session PAUSED (marked prepared) if the
   // player is not busy, else only fetches that chunk into the persistent audio cache
   PLAYER_PREPARE: 'PLAYER_PREPARE',
   PLAYER_DROP_PREFETCH: 'PLAYER_DROP_PREFETCH', // cancel prefetches, keep a ready current chunk
   PLAYER_CLEAR_AUDIO_CACHE: 'PLAYER_CLEAR_AUDIO_CACHE',
-  PLAYER_SET_VOICE: 'PLAYER_SET_VOICE', // {provider, voice}
+  PLAYER_SET_VOICE: 'PLAYER_SET_VOICE', // {provider, voice, engine}
   PLAYER_SET_API_TOKEN: 'PLAYER_SET_API_TOKEN', // {apiToken}: changed in Settings
   PLAYER_PLAY: 'PLAYER_PLAY',
   PLAYER_PAUSE: 'PLAYER_PAUSE',
@@ -52,6 +60,7 @@ export const MessageType = Object.freeze({
   PLAYER_PREVIOUS_PARAGRAPH: 'PLAYER_PREVIOUS_PARAGRAPH',
   PLAYER_SET_RATE: 'PLAYER_SET_RATE', // {rate}
   PLAYER_GET_STATE: 'PLAYER_GET_STATE',
+  PLAYER_IS_IDLE: 'PLAYER_IS_IDLE', // -> {idle}: nothing playing, loading or downloading
 
   // -> popup
   PLAYER_STATE: 'PLAYER_STATE', // {state, event}

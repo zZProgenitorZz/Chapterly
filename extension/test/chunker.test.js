@@ -179,3 +179,17 @@ test('next/previous paragraph lookups', () => {
   assert.equal(paragraphStartChunk(doc, 3), 1);
   assert.equal(paragraphStartChunk(doc, 4), 4);
 });
+
+test('chunk options per engine: the browser engine starts with a smaller chunk', async () => {
+  const { chunkOptionsFor, chunkParagraphs } = await import('../src/shared/chunker.js');
+  assert.deepEqual(chunkOptionsFor('browser'), { maxChars: 600, firstChunkMaxChars: 200 });
+  assert.deepEqual(chunkOptionsFor('server'), { maxChars: 600, firstChunkMaxChars: 400 });
+  assert.deepEqual(chunkOptionsFor(undefined), { maxChars: 600, firstChunkMaxChars: 400 });
+  const sentence = 'This sentence is exactly fifty characters long ok. ';
+  const paragraphs = [{ index: 0, text: sentence.repeat(10) }];
+  const browser = chunkParagraphs(paragraphs, chunkOptionsFor('browser'));
+  const server = chunkParagraphs(paragraphs, chunkOptionsFor('server'));
+  assert.ok(browser[0].text.length <= 200);
+  assert.ok(server[0].text.length > 200 && server[0].text.length <= 400);
+  assert.ok(browser.slice(1).every((c) => c.text.length <= 600));
+});

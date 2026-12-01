@@ -88,3 +88,18 @@ test('a broken Cache Storage never throws from get/put', async () => {
   assert.equal(await store.get(KOKORO, 'x'), null);
   assert.equal(await store.put(KOKORO, 'x', { blob: mp3(5), provider: 'kokoro' }), false);
 });
+
+test('WAV chunks of the browser engine round-trip with their content type', async () => {
+  const store = createAudioStore({ caches: fakeCaches() });
+  const browser = { provider: 'browser', voice: 'af_heart' };
+  const wav = new Blob([new Uint8Array(64).fill(7)], { type: 'audio/wav' });
+  assert.equal(await store.put(browser, 'Hi', { blob: wav, provider: 'browser', voice: 'af_heart' }), true);
+  const hit = await store.get(browser, 'Hi');
+  assert.equal(hit.blob.type, 'audio/wav');
+  assert.equal(hit.blob.size, 64);
+  assert.equal(hit.provider, 'browser');
+  assert.deepEqual(new Uint8Array(await hit.blob.arrayBuffer()), new Uint8Array(64).fill(7));
+  assert.equal(await store.get({ provider: 'kokoro', voice: 'af_heart' }, 'Hi'), null, 'the backend Kokoro is another key');
+  const mp3hit = (await store.put(KOKORO, 'Hi', { blob: mp3(10), provider: 'kokoro' }), await store.get(KOKORO, 'Hi'));
+  assert.equal(mp3hit.blob.type, 'audio/mpeg');
+});

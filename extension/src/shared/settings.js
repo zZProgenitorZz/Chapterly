@@ -1,13 +1,21 @@
 // User settings stored in chrome.storage.sync. Keep every setting in DEFAULTS.
 // Exception: the API token is a secret and stays on this device (chrome.storage.local);
 // getSettings() still returns it as apiToken.
+// The voice depends on the engine: see voiceSelectionFor().
 // The content scripts read some settings directly and duplicate their defaults:
 // page-controls.js (arrowKeysControl, clickToJump), floating-controls.js (floatingControls).
 
+import { BROWSER_PROVIDER, DEFAULT_BROWSER_VOICE } from '../engine/voice-catalog.js';
+
 export const DEFAULTS = Object.freeze({
-  backendUrl: 'http://localhost:8080',
-  provider: 'kokoro', // TTS provider tried first by the backend
-  voice: 'af_heart', // voice id of that provider
+  // 'browser': Kokoro runs in the extension (src/engine/). 'server': the Chapterly backend
+  // ("Own server (advanced)"). Fresh installs get 'browser'; installs from before 0.6.0
+  // are migrated to 'server' (see migrateSettings).
+  engine: 'browser',
+  browserVoice: DEFAULT_BROWSER_VOICE, // Kokoro voice id of the in-browser engine
+  backendUrl: 'http://localhost:8080', // server engine only
+  provider: 'kokoro', // server engine: TTS provider tried first by the backend
+  voice: 'af_heart', // server engine: voice id of that provider
   playbackRate: 1, // audio element speed (no new TTS request)
   autoNextChapter: false, // "Continue with the next chapter"
   arrowKeysControl: true, // "Arrow keys control reading" on the page
@@ -15,8 +23,72 @@ export const DEFAULTS = Object.freeze({
   floatingControls: false, // "Floating buttons on the page" (src/content/floating-controls.js)
 });
 
-/** Settings keys that change which voice is used. */
-export const VOICE_KEYS = Object.freeze(['provider', 'voice']);
+export const ENGINES = Object.freeze(['browser', 'server']);
+
+/** Provider name of the in-browser engine in voice selections ({provider: 'browser', voice}). */
+export { BROWSER_PROVIDER };
+
+/** Settings keys that change which voice (or engine) is used. */
+export const VOICE_KEYS = Object.freeze(['engine', 'browserVoice', 'provider', 'voice']);
+
+/**
+ * The voice selection of the chosen engine: {provider: 'browser', voice: browserVoice} in
+ * browser mode, the backend's {provider, voice} in server mode. Each engine keeps its own
+ * choice, so switching engines loses neither.
+ */
+export function voiceSelectionFor(settings) {
+  const s = { ...DEFAULTS, ...settings };
+  if (s.engine === 'server') return { provider: s.provider, voice: s.voice };
+  return { provider: BROWSER_PROVIDER, voice: s.browserVoice || DEFAULTS.browserVoice };
+}
+
+/** 'browser' or 'server'; anything else is an error. */
+export function normalizeEngine(engine) {
+  if (!ENGINES.includes(engine)) throw new Error(`Unknown engine: ${engine}`);
+  return engine;
+}
+
+/** "0.5.3" < "0.6.0". Missing or invalid versions count as 0. */
+function versionBefore(version, than) {
+  const parts = (v) => String(v ?? '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [a, b] = [parts(version), parts(than)];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  }
+  return false;
+}
+
+/** Keys only versions before 0.6.0 (backend only) wrote. */
+const LEGACY_KEYS = ['backendUrl', 'provider', 'voice'];
+
+/**
+ * Settings to write once after install or update (chrome.runtime.onInstalled), or null.
+ * - Fresh install: engine 'browser' is stored explicitly, so later updates can tell a 0.6+
+ *   install from an old one. If Chrome sync brings backend settings of an older install,
+ *   the user ran the backend: 'server'.
+ * - Update from before 0.6.0: the user had the backend, so they stay on 'server' with their voice.
+ * @param {object} stored everything in chrome.storage.sync
+ * @param {{reason: string, previousVersion?: string}} details
+ */
+export function migrateSettings(stored, { reason, previousVersion } = {}) {
+  if (stored && typeof stored.engine === 'string') return null; // already decided
+  if (reason === 'install') {
+    const hadBackend = LEGACY_KEYS.some((key) => key in (stored ?? {}));
+    return { engine: hadBackend ? 'server' : 'browser' };
+  }
+  if (reason === 'update') {
+    return { engine: versionBefore(previousVersion, '0.6.0') ? 'server' : 'browser' };
+  }
+  return null;
+}
+
+/** Runs migrateSettings against chrome.storage.sync. Returns what was written (or null). */
+export async function runSettingsMigration(details) {
+  const stored = await chrome.storage.sync.get(null);
+  const changes = migrateSettings(stored, details);
+  if (changes) await chrome.storage.sync.set(changes);
+  return changes;
+}
 
 export const SPEED = Object.freeze({ min: 0.75, max: 2.5, step: 0.1 });
 
@@ -91,14 +163,26 @@ export async function saveApiToken(input) {
   return token;
 }
 
-/** The voice the backend should try first: {provider, voice}. */
+/** The voice of the chosen engine: {provider, voice} (provider 'browser' in browser mode). */
 export async function getVoiceSelection() {
-  const { provider, voice } = await getSettings();
-  return { provider, voice };
+  return voiceSelectionFor(await getSettings());
 }
 
+/**
+ * Saves a partial update. A voice selection with provider 'browser' (from the voice list in
+ * browser mode) is stored as browserVoice, so the server engine's choice stays untouched.
+ */
 export async function saveSettings(partial) {
   const next = { ...partial };
+  if (next.provider === BROWSER_PROVIDER) {
+    next.browserVoice = next.voice;
+    delete next.provider;
+    delete next.voice;
+  }
+  if ('engine' in next) next.engine = normalizeEngine(next.engine);
+  if ('browserVoice' in next) {
+    next.browserVoice = normalizeVoiceSelection({ provider: BROWSER_PROVIDER, voice: next.browserVoice }).voice;
+  }
   if ('backendUrl' in next) next.backendUrl = normalizeBackendUrl(next.backendUrl);
   if ('playbackRate' in next) next.playbackRate = normalizeRate(next.playbackRate);
   for (const key of ['autoNextChapter', 'arrowKeysControl', 'clickToJump', 'floatingControls']) {

@@ -1,5 +1,6 @@
-// Persistent audio cache: finished MP3 chunks in the Cache Storage API, so resuming after a
-// long pause (Chrome closes the offscreen document after ~30 s of silence), going back and
+// Persistent audio cache: finished chunks (MP3 from the backend, WAV from the in-browser engine)
+// in the Cache Storage API, so resuming after a long pause (the offscreen document closes after
+// ~30 s of silence), going back and
 // re-reading a chapter need no new request. Works in the offscreen document, the service
 // worker and the options page (they share the extension origin). No chrome.* APIs.
 //
@@ -123,7 +124,8 @@ export function createAudioStore({
         if (fallback || !blob?.size) return false;
         const url = await audioKey(selection, text, subtle);
         const cache = await open();
-        const headers = { 'Content-Type': 'audio/mpeg', 'X-Chapterly-Size': String(blob.size) };
+        // MP3 from the backend, WAV from the in-browser engine: keep the type for the audio element.
+        const headers = { 'Content-Type': blob.type || 'audio/mpeg', 'X-Chapterly-Size': String(blob.size) };
         if (provider) headers['X-TTS-Provider'] = provider;
         if (voice) headers['X-TTS-Voice'] = voice;
         await cache.put(url, new Response(blob, { headers }));
