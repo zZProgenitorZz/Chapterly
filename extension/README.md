@@ -45,9 +45,10 @@ Settings → **Voice engine → In your browser (recommended)** is the default f
 | Device | Speed | A 300-char chunk | A 600-char chunk |
 |---|---|---|---|
 | WebGPU (fp32) | about 2× real time | ~9 s | ~16–20 s for ~33 s of audio |
-| WASM (q8) | about 0.36× real time | ~50 s for 18 s of audio | |
+| WASM (q8), 4 threads | about 0.53× real time | ~34 s for 18 s of audio (single thread: ~48 s) | |
 
-- On WASM, playback can't keep up. Cross-origin isolation would allow multi-threaded WASM, but on that laptop it only reached 0.5× real time, so it isn't enabled.
+- **Threads.** The manifest makes extension pages cross-origin isolated (`cross_origin_embedder_policy: require-corp`, `cross_origin_opener_policy: same-origin`), so the offscreen document and its worker get `SharedArrayBuffer` and ONNX Runtime runs WASM on several threads. It picks min(4, half the cores); the bundle doesn't expose `numThreads`. Model downloads still work under COEP, because they are CORS requests, including the redirect to Hugging Face's CDN.
+- On WASM, playback still can't keep up on that laptop.
 - If generation is slower than playback for 3 chunks in a row, the popup says so.
 - Loading a cached model takes about 2 s (WebGPU).
 
