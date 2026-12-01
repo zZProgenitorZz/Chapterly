@@ -2,14 +2,19 @@
   "name": "chapterly-extension",
   "private": true,
   "type": "module",
-  "description": "Test runner only. The extension itself has no build step.",
+  "description": "Test runner and vendoring only. The extension itself has no build step.",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "vendor": "node scripts/vendor.mjs"
   },
   "devDependencies": {
-    "jsdom": "^26.1.0"
+    "jsdom": "^26.1.0",
+    "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4"
+  },
+  "dependencies": {
+    "kokoro-js": "1.2.1"
   }
 }
