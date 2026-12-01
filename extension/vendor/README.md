@@ -18,9 +18,12 @@ Hugging Face, on first use.
 |---|---|
 | `kokoro.web.js` | `kokoro-js/dist/kokoro.web.js`: kokoro-js with transformers.js, ONNX Runtime Web's JavaScript and phonemizer.js (eSpeak NG as inlined wasm) bundled in |
 | `ort-wasm-simd-threaded.jsep.mjs`, `.wasm` | `onnxruntime-web/dist/`: the WebAssembly backend (with the WebGPU execution provider) that the bundle loads from `env.wasmPaths` |
-| `LICENSE.*.txt` | license texts of kokoro-js, phonemizer.js and transformers.js (Apache-2.0) |
+| `LICENSE.kokoro-js.txt`, `LICENSE.phonemizer.txt`, `LICENSE.transformers.txt` | Apache-2.0 texts from those packages |
+| `LICENSE.onnxruntime-web.txt` | MIT. The npm package ships no LICENSE file, so it comes from `scripts/licenses/onnxruntime-web-MIT.txt` (copyright line as in its dist headers) |
+| `LICENSE.espeak-ng.txt` | GPL-3.0, for eSpeak NG inside phonemizer.js. From `scripts/licenses/GPL-3.0.txt` (gnu.org/licenses/gpl-3.0.txt) |
 
-ONNX Runtime Web is MIT licensed. phonemizer.js contains eSpeak NG, which is GPL-3.0.
+Because the extension ships eSpeak NG (GPL-3.0), Chapterly as a whole is GPL-3.0-or-later
+(see LICENSE at the repo root). All components are listed in extension/THIRD_PARTY_NOTICES.md.
 
 ## Regenerate
 

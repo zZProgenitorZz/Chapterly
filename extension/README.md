@@ -458,3 +458,7 @@ Test files:
   - The current chunk restarts in the new voice right away, with no overlap and no old-voice chunks later.
   - Doing it while paused keeps it paused.
 - [ ] **Azure configured:** pick Brian in Settings and press **Preview**, then read a chapter. It reads with Brian.
+
+## Credits and license
+
+Voice: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad (Apache-2.0), running in your browser via kokoro-js and ONNX Runtime Web. Chapterly is GPL-3.0 (GPL-3.0-or-later, see [LICENSE](../LICENSE)): the extension ships eSpeak NG (GPL-3.0) inside phonemizer.js. Every third-party component, its version and license are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); Settings links to it under **Credits**.

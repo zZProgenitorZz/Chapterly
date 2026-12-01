@@ -177,6 +177,15 @@ body[data-engine='browser'] .server-only {
   display: none;
 }
 
+/* ---------- footer: credits ---------- */
+
+.page-footer {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
 /* ---------- speed ---------- */
 
 .speed-row input[type='range'] {

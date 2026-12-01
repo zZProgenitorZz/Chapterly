@@ -277,3 +277,7 @@ The tests make no real network calls. Kokoro is simulated by a local `HttpServer
 ## Extension
 
 The Chrome extension (Manifest V3) that reads web novel chapters and selected text aloud is in [`extension/`](extension/). By default it generates speech in the browser; this backend is used only in its **Own server (advanced)** mode. The [extension README](extension/README.md) covers how to load it unpacked, the in-browser engine, choosing a voice, and testing.
+
+## Credits and license
+
+Voice: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad (Apache-2.0), running in your browser via kokoro-js and ONNX Runtime Web. Chapterly is GPL-3.0 (GPL-3.0-or-later, see [LICENSE](LICENSE)). Third-party components and their licenses: [extension/THIRD_PARTY_NOTICES.md](extension/THIRD_PARTY_NOTICES.md).

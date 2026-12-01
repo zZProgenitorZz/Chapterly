@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const modules = join(root, 'node_modules');
 const out = join(root, 'vendor');
+const licenses = join(root, 'scripts', 'licenses'); // texts the npm packages don't ship
 const require = createRequire(join(root, 'package.json'));
 
 const pkg = (name) => require(join(modules, name, 'package.json'));
@@ -48,7 +49,25 @@ const files = [
   [join(modules, 'kokoro-js', 'LICENSE'), 'LICENSE.kokoro-js.txt'],
   [join(modules, 'phonemizer', 'LICENSE'), 'LICENSE.phonemizer.txt'],
   [join(modules, '@huggingface', 'transformers', 'LICENSE'), 'LICENSE.transformers.txt'],
+  // The onnxruntime-web npm package ships no LICENSE file (its dist headers say "Copyright (c)
+  // Microsoft Corporation. Licensed under the MIT License."): use ours unless one appears.
+  [await firstExisting(join(modules, 'onnxruntime-web', 'LICENSE'), join(licenses, 'onnxruntime-web-MIT.txt')), 'LICENSE.onnxruntime-web.txt'],
+  // phonemizer.js contains eSpeak NG, which is GPL-3.0. phonemizer ships only its own Apache
+  // text, so the official GPL-3.0 text (gnu.org/licenses/gpl-3.0.txt) comes from scripts/licenses/.
+  [join(licenses, 'GPL-3.0.txt'), 'LICENSE.espeak-ng.txt'],
 ];
+
+async function firstExisting(...paths) {
+  for (const path of paths) {
+    try {
+      await stat(path);
+      return path;
+    } catch {
+      // try the next one
+    }
+  }
+  throw new Error(`None of these files exists: ${paths.join(', ')}`);
+}
 
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
@@ -91,9 +110,12 @@ ${rows}
 |---|---|
 | \`kokoro.web.js\` | \`kokoro-js/dist/kokoro.web.js\`: kokoro-js with transformers.js, ONNX Runtime Web's JavaScript and phonemizer.js (eSpeak NG as inlined wasm) bundled in |
 | \`ort-wasm-simd-threaded.jsep.mjs\`, \`.wasm\` | \`onnxruntime-web/dist/\`: the WebAssembly backend (with the WebGPU execution provider) that the bundle loads from \`env.wasmPaths\` |
-| \`LICENSE.*.txt\` | license texts of kokoro-js, phonemizer.js and transformers.js (Apache-2.0) |
+| \`LICENSE.kokoro-js.txt\`, \`LICENSE.phonemizer.txt\`, \`LICENSE.transformers.txt\` | Apache-2.0 texts from those packages |
+| \`LICENSE.onnxruntime-web.txt\` | MIT. The npm package ships no LICENSE file, so it comes from \`scripts/licenses/onnxruntime-web-MIT.txt\` (copyright line as in its dist headers) |
+| \`LICENSE.espeak-ng.txt\` | GPL-3.0, for eSpeak NG inside phonemizer.js. From \`scripts/licenses/GPL-3.0.txt\` (gnu.org/licenses/gpl-3.0.txt) |
 
-ONNX Runtime Web is MIT licensed. phonemizer.js contains eSpeak NG, which is GPL-3.0.
+Because the extension ships eSpeak NG (GPL-3.0), Chapterly as a whole is GPL-3.0-or-later
+(see LICENSE at the repo root). All components are listed in extension/THIRD_PARTY_NOTICES.md.
 
 ## Regenerate
 
