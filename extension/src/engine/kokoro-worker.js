@@ -3,7 +3,8 @@
 // document's main thread, so audio playback does not stutter.
 //
 // - Loads the model once and reuses it: WebGPU (fp32) when an adapter is available, else
-//   WASM (q8). If WebGPU fails to load or to generate, it switches to WASM by itself.
+//   WASM (q8). If WebGPU itself fails to load or to generate, it switches to WASM by itself
+//   (not for download errors: see engine-errors.js).
 // - Model files come from Hugging Face and are cached by transformers.js in Cache Storage.
 //   Everything executable (kokoro.web.js, ONNX Runtime's .mjs and .wasm) ships in vendor/.
 // - One generation at a time; "now" before "prefetch" (tts-queue.js).
@@ -11,6 +12,7 @@
 
 import { KokoroTTS, env } from '../../vendor/kokoro.web.js';
 import { createTtsQueue, QueueCancelled } from './tts-queue.js';
+import { shouldFallBackToWasm } from './engine-errors.js';
 import { createDownloadProgress } from './download-progress.js';
 import { DTYPE_FOR_DEVICE, MODEL_ID, isModelCached, likelyDevice } from './model-cache.js';
 import { isEnglishVoice } from './voice-catalog.js';
@@ -73,6 +75,8 @@ function getModel({ forceWasm = false } = {}) {
       try {
         return await loadOn('webgpu');
       } catch (err) {
+        // A failed download is not the GPU's fault: fail this request, try WebGPU again next time.
+        if (!shouldFallBackToWasm(err, 'webgpu')) throw err;
         console.warn('[chapterly:worker] WebGPU failed, using WASM instead', err);
       }
     }
@@ -89,6 +93,18 @@ function getModel({ forceWasm = false } = {}) {
     },
   );
   return model;
+}
+
+/**
+ * Frees a model's ONNX sessions (GPU buffers) before another one is loaded. transformers.js's
+ * PreTrainedModel.dispose() (in the vendored 3.5.1) disposes each session's handler.
+ */
+async function release(loaded) {
+  try {
+    await loaded?.tts?.model?.dispose?.();
+  } catch (err) {
+    console.warn('[chapterly:worker] could not release the model', err);
+  }
 }
 
 async function synthesize(tts, text, voice) {
@@ -113,8 +129,12 @@ async function generate({ text, voice }) {
   try {
     return { ...(await synthesize(loaded.tts, text, voice)), elapsedMs: performance.now() - started, device: loaded.device };
   } catch (err) {
-    if (loaded.device !== 'webgpu') throw Object.assign(err, { phase: 'generate' });
+    // Only a failure of WebGPU / ONNX Runtime itself switches to WASM. A voice file that
+    // couldn't be downloaded (offline, a Hugging Face hiccup) fails this request and keeps
+    // the WebGPU model loaded.
+    if (!shouldFallBackToWasm(err, loaded.device)) throw Object.assign(err, { phase: 'generate' });
     console.warn('[chapterly:worker] WebGPU generation failed, switching to WASM', err);
+    await release(loaded);
     loaded = await getModel({ forceWasm: true });
     const again = performance.now();
     return { ...(await synthesize(loaded.tts, text, voice)), elapsedMs: performance.now() - again, device: loaded.device };

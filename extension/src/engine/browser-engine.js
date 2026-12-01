@@ -15,6 +15,7 @@
 import { TtsError } from '../player/tts-client.js';
 import { BROWSER_PROVIDER, DEFAULT_BROWSER_VOICE } from './voice-catalog.js';
 import { MODEL_ID } from './model-cache.js';
+import { isNetworkError, isOutOfMemory } from './engine-errors.js';
 
 const MODEL_URL = `https://huggingface.co/${MODEL_ID}`;
 
@@ -38,20 +39,17 @@ export class EngineError extends TtsError {
   }
 }
 
-const OUT_OF_MEMORY = /out of memory|could not allocate|allocation failed|memory access out of bounds|OOM/i;
-const NETWORK = /fetch|network|locate file|download|unauthorized|status|HTTP|ERR_|offline|CORS/i;
-
 /** Turns the worker's plain error info into a typed error. */
 export function toEngineError(info = {}) {
   const message = String(info.message ?? 'Unknown error');
-  if (OUT_OF_MEMORY.test(message) || info.name === 'RangeError') return new EngineError('OUT_OF_MEMORY', message);
+  if (isOutOfMemory(info)) return new EngineError('OUT_OF_MEMORY', message);
   if (info.reason === 'UNKNOWN_VOICE') return new EngineError('UNKNOWN_VOICE', message);
   if (info.phase === 'load') {
-    if (!info.modelCached && (info.name === 'TypeError' || NETWORK.test(message))) return new ModelDownloadFailed(message);
+    if (!info.modelCached && isNetworkError(info)) return new ModelDownloadFailed(message);
     return new EngineError('LOAD_FAILED', message);
   }
   // kokoro-js downloads each voice file on its first use: offline, that fails as a fetch.
-  if (info.name === 'TypeError' && /fetch/i.test(message)) return new ModelDownloadFailed(message);
+  if (isNetworkError(info)) return new ModelDownloadFailed(message);
   return new EngineError(info.reason ?? 'GENERATION_FAILED', message);
 }
 
