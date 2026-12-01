@@ -64,3 +64,7 @@ test('option keys round-trip', () => {
   assert.deepEqual(parseVoiceKey(voiceKey('azure', 'en-US-BrianNeural')), { provider: 'azure', voice: 'en-US-BrianNeural' });
   assert.equal(parseVoiceKey(''), null);
 });
+
+test('describeVoice for the in-browser engine has no nested brackets', () => {
+  assert.equal(describeVoice({ provider: 'browser', voice: 'af_heart' }, null), 'Voice: Heart (Kokoro, in browser)');
+});

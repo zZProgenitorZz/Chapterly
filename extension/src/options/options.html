@@ -16,13 +16,41 @@
         </div>
       </header>
       <section class="card">
+        <label>Voice engine</label>
+        <div class="choices" role="radiogroup" aria-label="Voice engine">
+          <label class="choice">
+            <input type="radio" name="engine" value="browser" />
+            <span>
+              <strong>In your browser (recommended)</strong>
+              <small>Free, private, nothing to install. The first use downloads the voice once.</small>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="engine" value="server" />
+            <span>
+              <strong>Own server (advanced)</strong>
+              <small>Your own Chapterly backend: Kokoro on your computer or another one, or Microsoft Azure voices.</small>
+            </span>
+          </label>
+        </div>
+        <div id="browser-engine" class="engine-panel" hidden>
+          <p class="hint" id="engine-device">Runs on: not loaded yet</p>
+          <p class="hint" id="model-info">Chapter text never leaves your computer. Only the voice is downloaded, from Hugging Face.</p>
+          <div class="row">
+            <button type="button" id="remove-model">Remove downloaded voice</button>
+            <span id="model-message" role="status"></span>
+          </div>
+        </div>
+        <p class="hint engine-message"><span id="engine-message" role="status"></span></p>
+      </section>
+
+      <section class="card server-only">
         <form id="form">
           <label for="backendUrl">Backend URL</label>
           <input id="backendUrl" name="backendUrl" type="url" required spellcheck="false" />
           <p class="hint">
-            The local Chapterly backend. Default: <code>http://localhost:8080</code>. The extension has host
-            permission for localhost:8080 and 127.0.0.1:8080; any other address works only through the
-            backend's CORS settings.
+            Your Chapterly backend. Default: <code>http://localhost:8080</code>. Saving asks Chrome for access
+            to that address; if you decline, it still works through the backend's CORS settings.
           </p>
           <div class="row">
             <button type="submit">Save</button>
@@ -32,7 +60,7 @@
         </form>
       </section>
 
-      <section class="card">
+      <section class="card server-only">
         <form id="token-form">
           <label for="apiToken">API token</label>
           <input id="apiToken" name="apiToken" type="password" autocomplete="off" spellcheck="false" />
@@ -55,10 +83,7 @@
         <select id="voice" disabled>
           <option>Loading voices…</option>
         </select>
-        <p class="hint">
-          Kokoro runs locally and is the default. Microsoft Azure voices appear when the backend has Azure
-          credentials. If the chosen voice's provider fails, the backend may fall back to another provider.
-        </p>
+        <p class="hint" id="voice-hint"></p>
         <div class="row">
           <button type="button" id="preview" disabled>Preview</button>
           <span id="voice-message" role="status"></span>

@@ -23,11 +23,12 @@ export function shortVoiceName(provider, voiceId, catalog) {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-/** "Voice: Heart (Kokoro)" / "Voice: Brian (Azure, fallback)" for a player state. */
+/** "Voice: Heart (Kokoro)" / "Voice: Brian (Azure, fallback)" / "Voice: Heart (Kokoro, in browser)" for a player state. */
 export function describeVoice(state, catalog) {
   if (!state?.voice || !state.provider) return '';
   const name = shortVoiceName(state.provider, state.voice, catalog);
-  return `Voice: ${name} (${providerName(state.provider)}${state.fallback ? ', fallback' : ''})`;
+  const provider = providerName(state.provider).replace(/ \((.+)\)$/, ', $1'); // no nested brackets
+  return `Voice: ${name} (${provider}${state.fallback ? ', fallback' : ''})`;
 }
 
 /**

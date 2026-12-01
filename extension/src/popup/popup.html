@@ -34,6 +34,13 @@
     </div>
     <p id="notice" class="notice callout amber" hidden></p>
 
+    <!-- In-browser voice engine: first-run note, download progress, "slower than real time" -->
+    <div id="engine" class="engine box callout" aria-live="polite" hidden>
+      <p id="engine-text"></p>
+      <div id="engine-bar" class="progress" hidden><span class="progress-fill engine-fill"></span></div>
+      <small id="engine-detail"></small>
+    </div>
+
     <!-- Remembered position for this chapter -->
     <div id="resume" class="box callout" hidden>
       <p id="resume-text"></p>

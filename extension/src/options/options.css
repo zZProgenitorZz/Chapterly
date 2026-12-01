@@ -115,6 +115,68 @@ select {
   cursor: pointer;
 }
 
+/* ---------- voice engine ---------- */
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.choice:has(input:checked) {
+  border-color: var(--purple-hi);
+}
+
+.choice input {
+  margin-top: 3px;
+}
+
+.choice span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.choice small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.engine-panel {
+  margin-top: 12px;
+}
+
+/* Backend URL and API token only matter for "Own server". */
+body[data-engine='browser'] .server-only {
+  display: none;
+}
+
+.engine-panel .hint {
+  margin: 4px 0;
+}
+
+.engine-panel .row {
+  margin-top: 10px;
+}
+
+.engine-message {
+  margin-bottom: 0;
+}
+
+.engine-message:has(span:empty) {
+  display: none;
+}
+
 /* ---------- speed ---------- */
 
 .speed-row input[type='range'] {

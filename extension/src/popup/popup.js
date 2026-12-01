@@ -1,11 +1,17 @@
 // Popup: UI only. Reads state from the service worker and sends commands.
 // Settings (voice, speed, auto-next) are saved to chrome.storage.sync; the service
 // worker sees the change and applies it to the running player.
+// In browser mode the voice list is built locally (the model is never loaded just to list
+// voices), and the engine's status (download progress, "Loading voice…") comes from
+// chrome.storage.session, where the service worker keeps what the offscreen document reports.
 
 import { describeError, errorDetail } from '../shared/error-messages.js';
-import { MessageType, PlayerCommand, Target, listen, toBackground } from '../shared/messages.js';
-import { DEFAULTS, formatRate, getSettings, saveSettings, stepRate } from '../shared/settings.js';
+import { KEY_ENGINE_STATUS, MessageType, PlayerCommand, Target, listen, toBackground } from '../shared/messages.js';
+import { DEFAULTS, formatRate, getSettings, saveSettings, stepRate, voiceSelectionFor } from '../shared/settings.js';
 import { fetchVoices, toErrorInfo } from '../player/tts-client.js';
+import { browserCatalog } from '../engine/voice-catalog.js';
+import { DTYPE_FOR_DEVICE, MODEL_FILES, isModelCached, likelyDevice } from '../engine/model-cache.js';
+import { formatDownload } from '../engine/download-progress.js';
 import { describeVoice, parseVoiceKey, renderVoiceOptions } from '../shared/voices.js';
 import { originPattern, stripHash } from '../background/navigation.js';
 
@@ -21,6 +27,10 @@ const els = {
   errorText: $('error-text'),
   errorDetail: $('error-detail'),
   notice: $('notice'),
+  engine: $('engine'),
+  engineText: $('engine-text'),
+  engineBar: $('engine-bar'),
+  engineDetail: $('engine-detail'),
   resume: $('resume'),
   resumeText: $('resume-text'),
   resumeYes: $('resume-yes'),
@@ -70,7 +80,11 @@ const CHAPTER_NOTICES = {
 };
 
 let current = null;
-let catalog = null; // GET /api/voices
+let catalog = null; // GET /api/voices, or the local catalog in browser mode
+let engine = DEFAULTS.engine;
+let engineStatus = null; // {state, loaded, total, device, slow} of the in-browser engine
+let modelCached = true; // until checked, so the first-run note never flashes by mistake
+let downloadMb = 90;
 let activeTab = null;
 let originGranted = false;
 let rate = DEFAULTS.playbackRate;
@@ -85,7 +99,11 @@ function render(state, event) {
 
   els.status.dataset.status = chapter?.phase === 'loading' ? 'loading' : status;
   els.status.textContent =
-    chapter?.phase === 'loading' ? 'Next chapter…' : finished && status === 'idle' ? 'Finished' : STATUS_LABELS[status] ?? status;
+    chapter?.phase === 'loading'
+      ? 'Next chapter…'
+      : finished && status === 'idle'
+        ? 'Finished'
+        : (status === 'loading' && engineLabel()) || (STATUS_LABELS[status] ?? status);
 
   els.title.textContent = hasSession ? state.title || 'Selected text' : 'Nothing loaded';
   const extractorId = state?.meta?.extractorId;
@@ -139,6 +157,48 @@ function renderChapterBox(state, chapter, finished) {
   els.nextChapter.hidden = !showNext;
   els.allowSite.hidden = !showAllow;
   els.allowSite.dataset.pattern = showAllow ? originPattern(nextUrl) ?? '' : '';
+}
+
+/** "Downloading voice…" / "Loading voice…" while the browser engine prepares the model. */
+function engineLabel() {
+  if (engine !== 'browser') return '';
+  if (engineStatus?.state === 'downloading') return 'Downloading voice…';
+  if (engineStatus?.state === 'loading') return 'Loading voice…';
+  return '';
+}
+
+/** First-run note, download progress and the "slower than real time" hint (browser mode only). */
+function renderEngine() {
+  let text = '';
+  let detail = '';
+  let fraction = null;
+  const state = engineStatus?.state;
+  if (engine === 'browser') {
+    if (state === 'downloading') {
+      text = 'Downloading the voice. This happens only once.';
+      detail = formatDownload(engineStatus);
+      fraction = engineStatus.total > 0 ? engineStatus.loaded / engineStatus.total : 0;
+    } else if (state === 'loading') {
+      text = 'Loading voice…';
+    } else if (!modelCached) {
+      text = `Chapterly downloads its voice once (about ${downloadMb} MB). After that it works offline.`;
+      detail = 'The download starts when you press Read.';
+    } else if (state === 'ready' && engineStatus.slow) {
+      text = 'Your computer is generating speech slower than it plays. Try a slower speed, or Own server in Settings.';
+    }
+  }
+  els.engine.hidden = !text;
+  els.engineText.textContent = text;
+  els.engineDetail.textContent = detail;
+  els.engineBar.hidden = fraction == null;
+  els.engine.style.setProperty('--download', String(Math.min(1, Math.max(0, fraction ?? 0))));
+}
+
+function applyEngineStatus(status) {
+  engineStatus = status ?? null;
+  if (engineStatus?.state === 'ready') modelCached = true;
+  renderEngine();
+  if (current) render(current);
 }
 
 function renderRate(value) {
@@ -256,7 +316,9 @@ els.floating.addEventListener('change', () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && KEY_ENGINE_STATUS in changes) applyEngineStatus(changes[KEY_ENGINE_STATUS].newValue);
   if (area !== 'sync') return;
+  if ('engine' in changes) void loadSettings();
   if ('playbackRate' in changes) renderRate(changes.playbackRate.newValue ?? DEFAULTS.playbackRate);
   if ('autoNextChapter' in changes) els.autoNext.checked = Boolean(changes.autoNextChapter.newValue);
   if ('floatingControls' in changes) {
@@ -271,7 +333,17 @@ async function loadSettings() {
   els.autoNext.checked = settings.autoNextChapter;
   els.floating.checked = settings.floatingControls;
   renderFloatingHint();
-  const selection = { provider: settings.provider, voice: settings.voice };
+  engine = settings.engine;
+  renderEngine();
+  const selection = voiceSelectionFor(settings);
+  if (engine === 'browser') {
+    catalog = browserCatalog(); // static list: no model load, works offline
+    renderVoiceOptions(els.voice, catalog, selection, { markDefault: false });
+    els.voice.disabled = false;
+    els.voice.title = '';
+    if (current) render(current);
+    return;
+  }
   try {
     catalog = await fetchVoices(settings.backendUrl, { apiToken: settings.apiToken });
     renderVoiceOptions(els.voice, catalog, selection, { markDefault: false });
@@ -314,8 +386,19 @@ const activeTabReady = chrome.tabs.query({ active: true, currentWindow: true }).
   originGranted = pattern ? await chrome.permissions.contains({ origins: [pattern] }).catch(() => false) : false;
 });
 
-void loadSettings();
+const settingsReady = loadSettings();
 void loadShortcuts();
+
+/** Whether the model still has to be downloaded, and its size on this computer. */
+const modelReady = Promise.all([
+  isModelCached(),
+  likelyDevice(),
+  chrome.storage.session.get(KEY_ENGINE_STATUS).catch(() => ({})),
+]).then(([cached, device, stored]) => {
+  modelCached = cached;
+  downloadMb = Math.round(MODEL_FILES[DTYPE_FOR_DEVICE[device]].mb / 10) * 10;
+  applyEngineStatus(stored?.[KEY_ENGINE_STATUS] ?? engineStatus);
+});
 
 const initialState = command(PlayerCommand.GET_STATE).catch((err) => {
   console.error('[chapterly:popup]', err);
@@ -326,8 +409,10 @@ const initialState = command(PlayerCommand.GET_STATE).catch((err) => {
 // Warm start: on a page that isn't being read, let the service worker extract the chapter
 // and fetch its first chunk now, so "Read chapter" starts at once. Only on sites Chapterly
 // may already access; nothing plays and the current session is untouched.
-Promise.all([activeTabReady, initialState]).then(([, state]) => {
+// In browser mode only once the model is downloaded: the download starts with Read, not here.
+Promise.all([activeTabReady, initialState, settingsReady, modelReady]).then(([, state]) => {
   if (activeTab?.id == null || !originGranted || !originPattern(activeTab.url)) return;
+  if (engine === 'browser' && !modelCached) return;
   if (state?.sessionId && state.meta?.kind === 'chapter' && stripHash(state.meta.url) === stripHash(activeTab.url)) return;
   toBackground(MessageType.PREPARE_CHAPTER, { tabId: activeTab.id }).catch(() => {});
 });

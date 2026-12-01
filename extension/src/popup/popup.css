@@ -226,6 +226,30 @@ h1 {
   margin-bottom: 8px;
 }
 
+/* In-browser engine: first-run note and download progress */
+.engine p {
+  margin-bottom: 0;
+}
+
+.engine .progress {
+  margin: 8px 0 4px;
+}
+
+.engine-fill {
+  width: calc(var(--download, 0) * 100%);
+}
+
+.engine small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.engine small:empty {
+  display: none;
+}
+
 .row {
   display: flex;
   gap: 6px;

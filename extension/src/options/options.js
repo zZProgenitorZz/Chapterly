@@ -1,10 +1,24 @@
-import { DEFAULTS, formatRate, getApiToken, getSettings, saveApiToken, saveSettings } from '../shared/settings.js';
+import {
+  DEFAULTS,
+  formatRate,
+  getApiToken,
+  getSettings,
+  normalizeBackendUrl,
+  saveApiToken,
+  saveSettings,
+  voiceSelectionFor,
+} from '../shared/settings.js';
 import { positions } from '../shared/session-store.js';
-import { fetchSpeech, fetchVoices, toErrorInfo } from '../player/tts-client.js';
+import { fetchSpeech as fetchFromServer, fetchVoices, toErrorInfo } from '../player/tts-client.js';
 import { describeError } from '../shared/error-messages.js';
 import { describeVoice, parseVoiceKey, renderVoiceOptions } from '../shared/voices.js';
 import { createAudioStore } from '../player/audio-store.js';
-import { MessageType, toBackground } from '../shared/messages.js';
+import { KEY_ENGINE_STATUS, MessageType, toBackground } from '../shared/messages.js';
+import { originPattern } from '../background/navigation.js';
+import { browserCatalog } from '../engine/voice-catalog.js';
+import { createBrowserEngine } from '../engine/browser-engine.js';
+import { formatDownload } from '../engine/download-progress.js';
+import { DTYPE_FOR_DEVICE, MODEL_FILES, clearModelCache, isModelCached, likelyDevice } from '../engine/model-cache.js';
 
 const SAMPLE = 'This is how chapters will sound with this voice.';
 
@@ -14,18 +28,47 @@ const message = document.getElementById('message');
 const voiceSelect = document.getElementById('voice');
 const previewButton = document.getElementById('preview');
 const voiceMessage = document.getElementById('voice-message');
+const voiceHint = document.getElementById('voice-hint');
 const previewAudio = document.getElementById('preview-audio');
+const engineRadios = [...document.querySelectorAll('input[name="engine"]')];
+const engineMessage = document.getElementById('engine-message');
 
+const VOICE_HINTS = {
+  browser:
+    'Kokoro voices, generated on this computer. A voice you pick for the first time is downloaded once (about 0.5 MB).',
+  server:
+    'Kokoro runs on your backend and is its default. Microsoft Azure voices appear when the backend has Azure ' +
+    "credentials. If the chosen voice's provider fails, the backend may fall back to another provider.",
+};
+
+let engine = DEFAULTS.engine;
 let catalog = null;
 let previewUrl = null;
 let previewAbort = null;
+let previewEngine = null; // in-browser engine of this page, only started by Preview
 
 function show(el, text, kind) {
   el.textContent = text;
   el.dataset.kind = kind;
 }
 
+/**
+ * Asks Chrome for access to the backend's address. Must run synchronously inside the click
+ * or submit (permissions.request needs the user gesture). Declining is fine: the backend's
+ * CORS settings allow every extension origin.
+ */
+function requestBackendPermission(url) {
+  let pattern = null;
+  try {
+    pattern = originPattern(normalizeBackendUrl(url));
+  } catch {
+    return; // saveSettings reports the invalid URL
+  }
+  if (pattern) chrome.permissions.request({ origins: [pattern] }).catch(() => {});
+}
+
 async function save(url) {
+  requestBackendPermission(url);
   try {
     const saved = await saveSettings({ backendUrl: url });
     input.value = saved.backendUrl;
@@ -36,10 +79,105 @@ async function save(url) {
   }
 }
 
-/** Fills the voice select from GET /api/voices. On failure the stored choice is kept. */
+// ---------- voice engine ----------
+
+function renderEngine(value) {
+  engine = value;
+  document.body.dataset.engine = value;
+  for (const radio of engineRadios) radio.checked = radio.value === value;
+  document.getElementById('browser-engine').hidden = value !== 'browser';
+  voiceHint.textContent = VOICE_HINTS[value] ?? '';
+}
+
+for (const radio of engineRadios) {
+  radio.addEventListener('change', async () => {
+    if (!radio.checked) return;
+    if (radio.value === 'server') requestBackendPermission(input.value || DEFAULTS.backendUrl); // inside the click
+    try {
+      await saveSettings({ engine: radio.value });
+      renderEngine(radio.value);
+      show(engineMessage, radio.value === 'server' ? 'Using your own server' : 'Using the voice in your browser', 'ok');
+      await loadVoices();
+    } catch (err) {
+      show(engineMessage, err.message, 'error');
+    }
+  });
+}
+
+const DEVICE_NAMES = { webgpu: 'your graphics card (WebGPU)', wasm: 'your processor (WebAssembly)' };
+
+/** "Runs on: …" and whether the voice is downloaded. */
+async function showEngineInfo(status) {
+  const [cached, likely] = await Promise.all([isModelCached(), likelyDevice()]);
+  const device = document.getElementById('engine-device');
+  if (status?.state === 'ready' && status.device) {
+    device.textContent = `Runs on ${DEVICE_NAMES[status.device] ?? status.device}.`;
+  } else if (status?.state === 'downloading') {
+    device.textContent = `Downloading the voice: ${formatDownload(status)}`;
+  } else {
+    device.textContent = `Will run on ${DEVICE_NAMES[likely]}.`;
+  }
+  const mb = Math.round(MODEL_FILES[DTYPE_FOR_DEVICE[likely]].mb / 10) * 10;
+  document.getElementById('model-info').textContent = cached
+    ? 'The voice is downloaded and works offline. Chapter text never leaves your computer.'
+    : `The voice (about ${mb} MB) is downloaded from Hugging Face the first time you read. Chapter text never leaves your computer.`;
+  document.getElementById('remove-model').disabled = !cached;
+}
+
+document.getElementById('remove-model').addEventListener('click', async () => {
+  const modelMessage = document.getElementById('model-message');
+  try {
+    previewEngine?.dispose();
+    previewEngine = null;
+    await clearModelCache();
+    show(modelMessage, 'Removed. It is downloaded again the next time you read.', 'ok');
+  } catch (err) {
+    show(modelMessage, String(err?.message ?? err), 'error');
+  }
+  await showEngineInfo(null);
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && KEY_ENGINE_STATUS in changes) void showEngineInfo(changes[KEY_ENGINE_STATUS].newValue);
+  if (area === 'sync' && 'engine' in changes) {
+    renderEngine(changes.engine.newValue ?? DEFAULTS.engine);
+    void loadVoices();
+  }
+});
+
+/** The browser engine for Preview, in a worker of this page (the player's lives in the offscreen document). */
+function getPreviewEngine() {
+  if (previewEngine) return previewEngine;
+  previewEngine = createBrowserEngine({
+    createWorker: () => new Worker(new URL('../engine/kokoro-worker.js', import.meta.url), { type: 'module' }),
+  });
+  previewEngine.onStatus((status) => {
+    if (status.state === 'downloading') show(voiceMessage, `Downloading the voice: ${formatDownload(status)}`, 'info');
+    else if (status.state === 'loading') show(voiceMessage, 'Loading voice…', 'info');
+    else if (status.state === 'ready') show(voiceMessage, 'Generating preview…', 'info');
+  });
+  return previewEngine;
+}
+
+/** fetchSpeech of the engine that owns the selection. */
+async function previewSpeech(selection, signal) {
+  if (selection.provider === 'browser') return getPreviewEngine().fetchSpeech(SAMPLE, { signal, voice: selection.voice });
+  const { backendUrl, apiToken } = await getSettings();
+  return fetchFromServer(SAMPLE, { baseUrl: backendUrl, apiToken, signal, ...selection });
+}
+
+/** Fills the voice select: locally in browser mode, from GET /api/voices for a server. On failure the stored choice is kept. */
 async function loadVoices() {
   const settings = await getSettings();
-  const selection = { provider: settings.provider, voice: settings.voice };
+  const selection = voiceSelectionFor(settings);
+  if (settings.engine === 'browser') {
+    catalog = browserCatalog(); // static list: listing voices never loads the model
+    renderVoiceOptions(voiceSelect, catalog, selection);
+    voiceSelect.disabled = false;
+    previewButton.disabled = false;
+    show(voiceMessage, '', 'info');
+    return;
+  }
   voiceSelect.disabled = true;
   show(voiceMessage, 'Loading voices…', 'info');
   try {
@@ -75,8 +213,7 @@ previewButton.addEventListener('click', async () => {
   previewButton.disabled = true;
   show(voiceMessage, 'Generating preview…', 'info');
   try {
-    const { backendUrl, apiToken } = await getSettings();
-    const result = await fetchSpeech(SAMPLE, { baseUrl: backendUrl, apiToken, signal: previewAbort.signal, ...selection });
+    const result = await previewSpeech(selection, previewAbort.signal);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(result.blob);
     previewAudio.src = previewUrl;
@@ -199,6 +336,7 @@ document.getElementById('token-show').addEventListener('change', (e) => {
 void getApiToken().then((token) => (tokenInput.value = token));
 
 getSettings().then((s) => {
+  renderEngine(s.engine);
   input.value = s.backendUrl;
   renderSpeed(s.playbackRate);
   for (const key of CHECKBOXES) document.getElementById(key).checked = s[key];
@@ -207,3 +345,7 @@ getSettings().then((s) => {
 void loadShortcuts();
 void showPositionCount();
 void showAudioCacheUsage();
+void chrome.storage.session
+  .get(KEY_ENGINE_STATUS)
+  .then((stored) => showEngineInfo(stored?.[KEY_ENGINE_STATUS] ?? null))
+  .catch(() => showEngineInfo(null));
