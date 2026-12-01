@@ -241,12 +241,3 @@ test('slow is set after several chunks slower than real time, and cleared by a f
   for (let i = 0; i < SLOW_STREAK; i++) await run(`r${i}`, { duration: 2, elapsedMs: 1500 });
   assert.equal(engine.status().slow, true, 'the playback rate counts');
 });
-
-test('listVoices asks the worker', async () => {
-  const { engine, worker } = setup({ newId: () => 'v1' });
-  const p = engine.listVoices();
-  await tick();
-  assert.deepEqual(worker().received[0], { type: 'voices', id: 'v1' });
-  worker().reply({ type: 'voices', id: 'v1', voices: ['af_heart', 'bm_george'] });
-  assert.deepEqual(await p, ['af_heart', 'bm_george']);
-});

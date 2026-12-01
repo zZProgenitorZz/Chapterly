@@ -7,10 +7,8 @@
 //   -> worker  {type: 'generate', id, text, voice, priority}
 //              {type: 'cancel', id}        drops a waiting request, or stops a running one
 //                                          before its next sentence group
-//              {type: 'voices', id}
 //   <- worker  {type: 'status', status: {state, loaded?, total?, device?}}
 //              {type: 'result', id, wav: ArrayBuffer (transferred), voice, duration, elapsedMs, device}
-//              {type: 'voices', id, voices: string[]}
 //              {type: 'error', id, error: {name, message, phase: 'load'|'generate', modelCached, reason?}}
 
 import { TtsError } from '../player/tts-client.js';
@@ -116,8 +114,7 @@ export function createBrowserEngine({ createWorker, getPlaybackRate = () => 1, n
       case 'status':
         setStatus(msg.status ?? { state: 'idle' });
         return;
-      case 'result':
-      case 'voices': {
+      case 'result': {
         const entry = pending.get(msg.id);
         if (!entry) return; // cancelled or aborted meanwhile
         pending.delete(msg.id);
@@ -193,13 +190,6 @@ export function createBrowserEngine({ createWorker, getPlaybackRate = () => 1, n
         voice: msg.voice ?? chosen,
         fallback: false,
       };
-    },
-
-    /** Voice ids the loaded model offers (English only). Loads the model. */
-    async listVoices({ signal } = {}) {
-      const id = newId();
-      const msg = await call(id, { type: 'voices', id }, signal);
-      return msg.voices ?? [];
     },
 
     /** {state: 'idle'|'downloading'|'loading'|'ready'|'error', loaded?, total?, device?, slow, error?} */

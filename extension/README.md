@@ -83,7 +83,7 @@ Settings → **Voice engine → Own server (advanced)** uses the Chapterly backe
 1. Start the backend from the repo root with `mvn spring-boot:run`.
 2. In Settings, choose **Own server (advanced)**. The default backend URL is `http://localhost:8080`.
 
-**Host permission.** The extension no longer has host permission for the backend by default: `localhost:8080` and `127.0.0.1:8080` are optional permissions.
+**Host permission.** The extension has no host permission for the backend by default; any address falls under the optional `http://*/*` and `https://*/*` permissions.
 - Choosing Own server, or saving a backend URL, asks Chrome for access to that address.
 - If you decline, it still works: the backend's CORS settings allow every extension origin.
 
@@ -233,7 +233,7 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
 | Content scripts | `src/content/*` | Extract the chapter (ChapterDocument), clean it, highlight the paragraph being read, remember which paragraph was right-clicked, page keys and click-to-jump (`page-controls.js`), and the floating buttons (`floating-controls.js`). |
 | Chunker | `src/shared/chunker.js` | `chunkParagraphs(paragraphs, chunkOptionsFor(engine))` returns `[{index, text, paragraphIndexes}]`. It's a pure function. |
 | Offscreen document | `src/offscreen/*` | Owns playback with two `<audio>` elements. It fetches audio itself, from the engine of the voice selection (`provider: 'browser'` = in-browser engine); audio never passes through runtime messaging. Reports the engine's status as `ENGINE_STATUS`; the service worker keeps it in `chrome.storage.session` (`engineStatus`) for the popup and Settings. |
-| Browser engine | `src/engine/*` | `browser-engine.js`: `createBrowserEngine({createWorker})` gives `fetchSpeech(text, {signal, requestId, priority, voice})` with the same result shape and abort contract as the TTS client (`{blob: audio/wav, provider: 'browser', voice, fallback: false}`), plus `listVoices()`, `status()` and `onStatus()`. Typed errors `ModelDownloadFailed` and `EngineError`. `kokoro-worker.js`: the worker. `tts-queue.js`, `download-progress.js`, `wav.js`, `voice-catalog.js`, `model-cache.js`: pure helpers. |
+| Browser engine | `src/engine/*` | `browser-engine.js`: `createBrowserEngine({createWorker})` gives `fetchSpeech(text, {signal, requestId, priority, voice})` with the same result shape and abort contract as the TTS client (`{blob: audio/wav, provider: 'browser', voice, fallback: false}`), plus `status()` and `onStatus()`. Typed errors `ModelDownloadFailed` and `EngineError`. `kokoro-worker.js`: the worker. `tts-queue.js`, `engine-errors.js`, `download-progress.js`, `wav.js`, `voice-catalog.js`, `model-cache.js`: pure helpers. |
 | Player | `src/player/player.js` | Plays a session. See the list below. |
 | AudioCache | `src/player/audio-cache.js` | Prefetching. See the list below. |
 | TTS client | `src/player/tts-client.js` | `fetchSpeech(text, {baseUrl, signal, provider, voice, requestId, priority})` returns `{blob, provider, voice, fallback}`, read from the `X-TTS-*` headers. `requestId` and `priority` (`now` or `prefetch`) go out as `X-Chapterly-Request-Id` and `X-Chapterly-Priority`; when `signal` aborts, it also sends `DELETE /api/tts/requests/{requestId}` (fire-and-forget) so the backend drops the request if it is still queued. `fetchVoices(baseUrl)` gets the voice list. Errors are typed and include the provider from the error body. The client timeout is 45 seconds, above the backend's 30-second Kokoro timeout. |
@@ -331,7 +331,7 @@ Next and previous chapter links come from `rel="next"`/`rel="prev"` first. Faili
 
 ## Tests
 
-You need Node 20 or newer. The dev dependencies are jsdom 26 (pinned because jsdom 27 and later need a newer Node 22 than 22.11) and onnxruntime-web (only for `npm run vendor`). kokoro-js is the one dependency, and is used only by `npm run vendor`. The tests never load the real model.
+You need Node 20 or newer. The dev dependencies are jsdom 26 (pinned because jsdom 27 and later need a newer Node 22 than 22.11), and kokoro-js and onnxruntime-web (exact versions, only for `npm run vendor`). Nothing from `node_modules` runs in the extension. The tests never load the real model.
 
 ```bash
 cd extension

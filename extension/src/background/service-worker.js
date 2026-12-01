@@ -151,14 +151,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
 async function applyVoiceSelection() {
   if (!(await hasOffscreen())) return;
   const settings = await getSettings();
-  await toOffscreen(MessageType.PLAYER_SET_VOICE, { ...voiceSelectionFor(settings), engine: settings.engine });
+  await toOffscreen(MessageType.PLAYER_SET_VOICE, voiceSelectionFor(settings));
 }
 
-/** What the offscreen player needs from the settings: engine, backend, voice, speed. */
+/** What the offscreen player needs from the settings: backend, voice (which picks the engine), speed. */
 async function playerSettings() {
   const settings = await getSettings();
-  const { engine, backendUrl, apiToken, playbackRate } = settings;
-  return { engine, backendUrl, apiToken, playbackRate, voice: voiceSelectionFor(settings) };
+  const { backendUrl, apiToken, playbackRate } = settings;
+  return { backendUrl, apiToken, playbackRate, voice: voiceSelectionFor(settings) };
 }
 
 /** Chunks for a chapter or selection: the in-browser engine starts with a smaller first chunk. */
@@ -306,14 +306,14 @@ async function ensurePlayerSession() {
 
 /** Recreated offscreen document = empty player: reload the session where it was (paused if it was paused). */
 async function restoreSessionIfNeeded(state) {
-  const [session, snapshot, { engine, backendUrl, apiToken, voice, playbackRate }] = await Promise.all([
+  const [session, snapshot, { backendUrl, apiToken, voice, playbackRate }] = await Promise.all([
     getActiveSession(),
     getPlayerSnapshot(),
     playerSettings(),
   ]);
   knownActiveSessionId = session?.sessionId ?? null;
   const payload = buildRestorePayload(session, state, snapshot, backendUrl, voice, playbackRate);
-  if (payload) await toOffscreen(MessageType.PLAYER_LOAD, { ...payload, engine, apiToken });
+  if (payload) await toOffscreen(MessageType.PLAYER_LOAD, { ...payload, apiToken });
 }
 
 // ---------- starting sessions ----------

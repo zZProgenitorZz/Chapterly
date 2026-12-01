@@ -7,7 +7,7 @@
 // so requests made before an engine switch never reach the wrong engine.
 //
 // Offscreen documents only get chrome.runtime: no chrome.storage. Settings arrive with
-// PLAYER_LOAD / PLAYER_PREPARE (engine, backend URL, API token, voice), PLAYER_SET_VOICE and
+// PLAYER_LOAD / PLAYER_PREPARE (backend URL, API token, voice), PLAYER_SET_VOICE and
 // PLAYER_SET_API_TOKEN. Player state goes back to the service worker as PLAYER_EVENT, the
 // browser engine's status (download progress, device) as ENGINE_STATUS.
 //
@@ -28,7 +28,6 @@ import { idleDelay } from './idle-delay.js';
 import { BROWSER_PROVIDER, DEFAULTS } from '../shared/settings.js';
 import { MessageType, Target, broadcast, listen } from '../shared/messages.js';
 
-let engine = DEFAULTS.engine; // as last sent by the service worker
 let backendUrl = DEFAULTS.backendUrl;
 let apiToken = ''; // X-Chapterly-Token, if the backend requires one
 let preparedTimer = null;
@@ -150,7 +149,6 @@ checkIdle();
 void broadcast(Target.BACKGROUND, MessageType.ENGINE_STATUS, { status: { state: 'idle', slow: false } });
 
 function applySettings(payload) {
-  if (payload.engine) engine = payload.engine;
   if (payload.backendUrl) backendUrl = payload.backendUrl;
   if ('apiToken' in payload) apiToken = payload.apiToken || '';
   if (payload.playbackRate != null) player.playbackRate = payload.playbackRate;
@@ -225,13 +223,10 @@ listen(Target.OFFSCREEN, async ({ type, payload }) => {
     case MessageType.PLAYER_SET_API_TOKEN:
       apiToken = payload.apiToken || '';
       break;
-    case MessageType.PLAYER_SET_VOICE: {
-      // {provider, voice, engine}: also sent when the engine is switched in Settings.
-      const { engine: nextEngine, ...selection } = payload;
-      applySettings({ engine: nextEngine });
-      player.setVoice(selection); // restarts the current chunk if playing or paused
+    case MessageType.PLAYER_SET_VOICE:
+      // {provider, voice}: also sent when the engine is switched in Settings ({provider: 'browser'}).
+      player.setVoice(payload); // restarts the current chunk if playing or paused
       break;
-    }
     case MessageType.PLAYER_PLAY:
       stopPreview(); // reading takes over the speakers
       player.play(); // progress arrives as events

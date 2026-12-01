@@ -14,7 +14,7 @@
     "type": "module"
   },
   "permissions": ["contextMenus", "offscreen", "storage", "unlimitedStorage", "activeTab", "scripting"],
-  "optional_host_permissions": ["http://localhost:8080/*", "http://127.0.0.1:8080/*", "https://*/*", "http://*/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "action": {
     "default_title": "Chapterly",
     "default_popup": "src/popup/popup.html",

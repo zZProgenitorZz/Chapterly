@@ -174,14 +174,6 @@ self.onmessage = async ({ data }) => {
     case 'cancel':
       queue.cancel(id);
       return;
-    case 'voices':
-      try {
-        const { tts } = await getModel();
-        self.postMessage({ type: 'voices', id, voices: Object.keys(tts.voices).filter(isEnglishVoice) });
-      } catch (err) {
-        self.postMessage({ type: 'error', id, error: errorInfo(err) });
-      }
-      return;
     default:
   }
 };

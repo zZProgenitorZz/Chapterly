@@ -43,15 +43,15 @@ export const MessageType = Object.freeze({
   OFFSCREEN_IDLE: 'OFFSCREEN_IDLE',
 
   // -> offscreen
-  // {session, engine: 'browser'|'server', backendUrl, apiToken, voice: {provider, voice}, playbackRate,
-  //  startIndex?, startTime?, startPaused?, autoplay?}
+  // {session, backendUrl, apiToken, voice: {provider, voice}, playbackRate, startIndex?, startTime?,
+  //  startPaused?, autoplay?}. voice.provider 'browser' = the in-browser engine.
   PLAYER_LOAD: 'PLAYER_LOAD',
   // like PLAYER_LOAD, but only warms up: loads the session PAUSED (marked prepared) if the
   // player is not busy, else only fetches that chunk into the persistent audio cache
   PLAYER_PREPARE: 'PLAYER_PREPARE',
   PLAYER_DROP_PREFETCH: 'PLAYER_DROP_PREFETCH', // cancel prefetches, keep a ready current chunk
   PLAYER_CLEAR_AUDIO_CACHE: 'PLAYER_CLEAR_AUDIO_CACHE',
-  PLAYER_SET_VOICE: 'PLAYER_SET_VOICE', // {provider, voice, engine}
+  PLAYER_SET_VOICE: 'PLAYER_SET_VOICE', // {provider, voice}
   PLAYER_SET_API_TOKEN: 'PLAYER_SET_API_TOKEN', // {apiToken}: changed in Settings
   PLAYER_PLAY: 'PLAYER_PLAY',
   PLAYER_PAUSE: 'PLAYER_PAUSE',
