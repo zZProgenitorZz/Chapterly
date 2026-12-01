@@ -53,11 +53,12 @@ Settings → **Voice engine → In your browser (recommended)** is the default f
 - Loading a cached model takes about 2 s (WebGPU).
 
 **Chunks.**
-- In browser mode the first chunk is at most 200 characters and the second at most 300, so the second is ready before the first finishes. After that the usual limit of 600 characters applies (`ENGINE_CHUNK_OPTIONS` in `src/shared/chunker.js`).
-- Kokoro reads at most 510 phoneme tokens per call and silently drops the rest, at about 420–450 characters of English (the audio stops growing at about 25 s). The worker therefore generates longer chunks in sentence groups of at most 300 characters and joins them.
+- Kokoro reads at most 510 phoneme tokens per call and silently drops the rest, at about 420–450 characters of English (the audio stops growing at about 25 s).
+- In browser mode chunks are therefore at most 300 characters, and the first at most 200 for a fast start (`ENGINE_CHUNK_OPTIONS` in `src/shared/chunker.js`). Every chunk is one generation, so a skip or stop never waits behind the second half of a chunk.
+- As a safety net for longer text (a selection, a session chunked by an older version), the worker generates it in sentence groups of at most 300 characters and joins them, and stops between groups if the request was cancelled.
 - The audio is 16-bit mono WAV at 24 kHz, about 48 KB per second. kokoro-js's own `toWav()` writes 32-bit float, twice the size.
 
-**Queue.** One generation at a time. A `now` request (the chunk a listener waits for) runs before waiting `prefetch` requests, first come first served within a priority. Aborting a request that's still waiting drops it; one that already started runs to its end (`src/engine/tts-queue.js`).
+**Queue.** One generation at a time. A `now` request (the chunk a listener waits for) runs before waiting `prefetch` requests, first come first served within a priority. Aborting a request that's still waiting drops it. Aborting the running one aborts its signal: a single generation can't be interrupted, but the worker stops before the next sentence group (`src/engine/tts-queue.js`).
 
 **Offscreen lifetime.**
 - The offscreen document is created with the `AUDIO_PLAYBACK` and `WORKERS` reasons. `WORKERS` has no automatic close, so a first download of several minutes isn't cut off after Chrome's 30 seconds without audio.
@@ -279,7 +280,7 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
    3. It picks the first site extractor whose `matches(location, document)` is true, falling back to the generic extractor.
    4. It tags each paragraph's live element with `data-chapterly-p="<index>"` so it can be highlighted.
 3. **Check.** If there are fewer than 3 paragraphs or under 500 characters, the popup shows "No chapter text found on this page".
-4. **Chunk and store.** Each paragraph becomes its own chunk; paragraphs are never merged. A paragraph over 600 characters is split on sentence boundaries into parts. Each chunk records `paragraphIndex`, `part`/`parts`, and `startOffset`/`endOffset` within the normalised paragraph text. The very first chunk is at most 400 characters (Own server) or 200 characters, then 300 for the second (in-browser engine), so audio starts quickly. The session (`{sessionId, tabId, url, title, extractorId, nextChapterUrl, prevChapterUrl, chunks, currentIndex}`) is saved as `activeSession` in `chrome.storage.session`.
+4. **Chunk and store.** Each paragraph becomes its own chunk; paragraphs are never merged. A paragraph over 600 characters is split on sentence boundaries into parts. Each chunk records `paragraphIndex`, `part`/`parts`, and `startOffset`/`endOffset` within the normalised paragraph text. The very first chunk is at most 400 characters (Own server) or 200 characters (in-browser engine, where every chunk is at most 300), so audio starts quickly. The session (`{sessionId, tabId, url, title, extractorId, nextChapterUrl, prevChapterUrl, chunks, currentIndex}`) is saved as `activeSession` in `chrome.storage.session`.
 5. **Play.** The offscreen Player plays the chunks. While element A plays chunk *i*, element B already holds chunk *i+1*, so on `ended` B starts at once. If *i+1* isn't ready yet, the status becomes `buffering`.
 6. **Follow along.** On every `chunkStarted`, the service worker:
    - stores `currentIndex`,
@@ -346,7 +347,7 @@ Test files:
   - mapping paragraphs to live elements.
 
   The content scripts are evaluated in jsdom in the same order they are injected. jsdom's `getComputedStyle` only sees inline styles and `<style>` tags, so the hidden fixture text uses `<style>` classes.
-- `chunker.test.js`: one chunk per paragraph (dialogue lines stay separate), sentence splitting with parts and offsets, the first-chunk limit and the ramp (`rampMaxChars`), the chunk options per engine, the backend limit, and the position and paragraph lookups.
+- `chunker.test.js`: one chunk per paragraph (dialogue lines stay separate), sentence splitting with parts and offsets, the first-chunk limit, the chunk options per engine (browser chunks fit one Kokoro generation), the backend limit, and the position and paragraph lookups.
 - `browser-engine.test.js`: the in-browser engine with a fake worker (the real queue in front of a generator the test finishes by hand):
   - the result shape (`audio/wav` blob, provider `browser`, voice, no fallback) and the lazy worker start;
   - abort sends `cancel` and rejects with the abort reason, and a late result is ignored;
@@ -354,7 +355,7 @@ Test files:
   - worker errors become `ModelDownloadFailed` / `EngineError` (out of memory, unknown voice, load and generation failures);
   - a crashed worker rejects what's pending and is replaced;
   - status events, and the "slower than real time" flag (which counts the playback rate).
-- `tts-queue.test.js`: the worker's queue as a pure module: one at a time, `now` before `prefetch`, FIFO within a priority, cancel only while waiting, errors.
+- `tts-queue.test.js`: the worker's queue as a pure module: one at a time, `now` before `prefetch`, FIFO within a priority, cancel while waiting, cancelling the running job aborts its signal so it stops at its next step, errors.
 - `engine-helpers.test.js`: 16-bit WAV encoding, download progress over several files, the local voice catalog (English only, labels and order like the backend, renders with `renderVoiceOptions`), model cache detection and removal, the device guess.
 - `audio-cache.test.js`: the fixed and size-based prefetch windows; the current chunk first at priority `now` (also with a prefetch in flight); prefetches waiting for it and running one at a time; the back buffer (5 chunks or 2000 characters) and the kept chunks after a backward seek; aborting only far requests; retry with a new request id; the persistent store (hit, write, fallback not stored, failures ignored). Uses a mock fetch.
 - `audio-store.test.js`: the persistent audio cache on a fake Cache Storage: keys, put/get, WAV chunks keeping their content type, no fallback audio, LRU eviction above the limit, the index across instances and its rebuild, clear.

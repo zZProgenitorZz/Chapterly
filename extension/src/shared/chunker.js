@@ -3,8 +3,7 @@
 // Rules (paragraph-aligned, so "next" lands on the next paragraph):
 // - every chunk belongs to exactly one paragraph; paragraphs are never merged;
 // - a paragraph longer than maxChars is split on sentence boundaries into parts;
-// - the very first chunk is at most firstChunkMaxChars, so audio starts fast; optionally the
-//   next ones follow a ramp (rampMaxChars) before maxChars applies.
+// - the very first chunk is at most firstChunkMaxChars, so audio starts fast.
 //
 // Chunk: {index, text, paragraphIndexes: [p], paragraphIndex: p, part, parts,
 //         startOffset, endOffset}
@@ -21,14 +20,14 @@ export const DEFAULT_CHUNK_OPTIONS = Object.freeze({
 
 /**
  * Chunk options per engine. The in-browser engine generates slower than the backend, so its
- * first chunk is smaller for a fast start, and the second one is limited too (rampMaxChars:
- * limits of chunks 2, 3, …): measured with WebGPU, a 200-character first chunk plays for
- * ~12 s while a full 600-character second chunk takes ~18 s to generate, which stalled
- * playback; 300 characters take ~9 s. From the third chunk on the engine stays ahead.
+ * first chunk is smaller for a fast start. Its chunks stay within one Kokoro generation
+ * (MAX_PIECE_CHARS = 300 in kokoro-worker.js; Kokoro truncates above ~420 characters), so a
+ * chunk can be cancelled between generations and a "now" request after a skip never waits
+ * behind a two-part chunk.
  */
 export const ENGINE_CHUNK_OPTIONS = Object.freeze({
   server: DEFAULT_CHUNK_OPTIONS,
-  browser: Object.freeze({ maxChars: 600, firstChunkMaxChars: 200, rampMaxChars: Object.freeze([300]) }),
+  browser: Object.freeze({ maxChars: 300, firstChunkMaxChars: 200 }),
 });
 
 /** Chunk options for 'browser' or 'server' (the defaults for anything else). */
@@ -52,10 +51,9 @@ export function normalizeParagraphText(text) {
  * @returns {{index, text, paragraphIndexes, paragraphIndex, part, parts, startOffset, endOffset}[]}
  */
 export function chunkParagraphs(paragraphs, options = {}) {
-  const { maxChars, firstChunkMaxChars, rampMaxChars = [] } = { ...DEFAULT_CHUNK_OPTIONS, ...options };
+  const { maxChars, firstChunkMaxChars } = { ...DEFAULT_CHUNK_OPTIONS, ...options };
   if (maxChars > BACKEND_MAX_CHARS) throw new RangeError(`maxChars must be <= ${BACKEND_MAX_CHARS}`);
-  // Limit of chunk k: a short first chunk (fast start), then the ramp, then maxChars.
-  const limitFor = (k) => Math.min(k === 0 ? firstChunkMaxChars : rampMaxChars[k - 1] ?? maxChars, maxChars);
+  const firstMax = Math.min(firstChunkMaxChars, maxChars);
 
   const chunks = [];
   for (const [i, p] of (paragraphs ?? []).entries()) {
@@ -63,18 +61,14 @@ export function chunkParagraphs(paragraphs, options = {}) {
     if (!SPEAKABLE.test(text)) continue;
     const paragraphIndex = p.index ?? i;
 
-    // Pack whole sentences, each piece within the limit of the chunk it becomes.
-    const pieces = [];
-    let rest = text;
-    while (rest) {
-      const limit = limitFor(chunks.length + pieces.length);
-      if (rest.length <= limit) {
-        pieces.push(rest);
-        break;
-      }
-      const head = splitLongText(rest, limit)[0];
-      pieces.push(head);
-      rest = rest.slice(rest.indexOf(head) + head.length).trim();
+    let pieces;
+    if (chunks.length === 0 && text.length > firstMax) {
+      // Fast start: a short head, then the rest with the normal limit.
+      const head = splitLongText(text, firstMax)[0];
+      const rest = text.slice(text.indexOf(head) + head.length).trim();
+      pieces = [head, ...(rest ? splitLongText(rest, maxChars) : [])];
+    } else {
+      pieces = text.length > maxChars ? splitLongText(text, maxChars) : [text];
     }
 
     let cursor = 0;

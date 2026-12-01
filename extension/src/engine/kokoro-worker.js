@@ -26,8 +26,9 @@ env.wasmPaths = new URL('../../vendor/', import.meta.url).href;
 
 /**
  * Kokoro reads at most 510 phoneme tokens per call and silently truncates the rest, about
- * 400-500 characters of English. Longer chunks are generated in sentence groups up to this
- * size and joined.
+ * 420-450 characters of English. Browser-engine chunks are at most this long already
+ * (ENGINE_CHUNK_OPTIONS); longer text (a selection, a session chunked before) is generated in
+ * sentence groups up to this size and joined, checking for a cancel between groups.
  */
 const MAX_PIECE_CHARS = 300;
 
@@ -107,11 +108,14 @@ async function release(loaded) {
   }
 }
 
-async function synthesize(tts, text, voice) {
+async function synthesize(tts, text, voice, signal) {
   const pieces = text.length > MAX_PIECE_CHARS ? splitLongText(text, MAX_PIECE_CHARS) : [text];
   const parts = [];
   let sampleRate = 24000;
   for (const piece of pieces) {
+    // Cancelled meanwhile (a skip, a stop): don't generate the rest. A piece that started
+    // can't be interrupted.
+    if (signal?.aborted) throw signal.reason;
     const audio = await tts.generate(piece, { voice });
     parts.push(audio.audio);
     sampleRate = audio.sampling_rate;
@@ -120,15 +124,17 @@ async function synthesize(tts, text, voice) {
   return { wav: encodeWav16(samples, sampleRate), duration: samples.length / sampleRate };
 }
 
-async function generate({ text, voice }) {
+async function generate({ text, voice }, signal) {
   let loaded = await getModel();
+  if (signal?.aborted) throw signal.reason;
   if (!isEnglishVoice(voice) || !(voice in loaded.tts.voices)) {
     throw Object.assign(new Error(`Unknown Kokoro voice: ${voice}`), { reason: 'UNKNOWN_VOICE', phase: 'generate' });
   }
   const started = performance.now();
   try {
-    return { ...(await synthesize(loaded.tts, text, voice)), elapsedMs: performance.now() - started, device: loaded.device };
+    return { ...(await synthesize(loaded.tts, text, voice, signal)), elapsedMs: performance.now() - started, device: loaded.device };
   } catch (err) {
+    if (err instanceof QueueCancelled) throw err; // cancelled, not a failure
     // Only a failure of WebGPU / ONNX Runtime itself switches to WASM. A voice file that
     // couldn't be downloaded (offline, a Hugging Face hiccup) fails this request and keeps
     // the WebGPU model loaded.
@@ -137,7 +143,7 @@ async function generate({ text, voice }) {
     await release(loaded);
     loaded = await getModel({ forceWasm: true });
     const again = performance.now();
-    return { ...(await synthesize(loaded.tts, text, voice)), elapsedMs: performance.now() - again, device: loaded.device };
+    return { ...(await synthesize(loaded.tts, text, voice, signal)), elapsedMs: performance.now() - again, device: loaded.device };
   }
 }
 

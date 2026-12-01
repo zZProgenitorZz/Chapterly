@@ -5,7 +5,8 @@
 //
 // Worker protocol (all messages are plain objects):
 //   -> worker  {type: 'generate', id, text, voice, priority}
-//              {type: 'cancel', id}        drops a request that is still waiting
+//              {type: 'cancel', id}        drops a waiting request, or stops a running one
+//                                          before its next sentence group
 //              {type: 'voices', id}
 //   <- worker  {type: 'status', status: {state, loaded?, total?, device?}}
 //              {type: 'result', id, wav: ArrayBuffer (transferred), voice, duration, elapsedMs, device}
