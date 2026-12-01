@@ -1,8 +1,8 @@
 // Persistent audio cache: finished chunks (MP3 from the backend, WAV from the in-browser engine)
 // in the Cache Storage API, so resuming after a long pause (the offscreen document closes after
-// ~30 s of silence), going back and
-// re-reading a chapter need no new request. Works in the offscreen document, the service
-// worker and the options page (they share the extension origin). No chrome.* APIs.
+// ~30 s of silence), going back and re-reading a chapter need no new request. Works in the
+// offscreen document, the service worker and the options page (they share the extension
+// origin). No chrome.* APIs.
 //
 // Key: https://chapterly.cache/<sha256 of [provider, voice, text]>, where provider/voice are
 // the *requested* selection (what the player knows before asking). Fallback audio (another

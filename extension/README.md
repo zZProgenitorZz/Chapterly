@@ -1,26 +1,96 @@
 # Chapterly extension
 
-A Chrome extension (Manifest V3) that reads web novel chapters aloud, or just selected text. It sends the text to the local Chapterly backend and plays back the MP3 it returns.
+A Chrome extension (Manifest V3) that reads web novel chapters aloud, or just selected text.
 
-The extension is plain JavaScript with no bundler and no build step. It contains no secrets: the only thing it knows is the backend URL.
+By default the voice runs **inside the extension**: [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) generates speech in your browser, so there is nothing else to install and chapter text never leaves your computer (see [the in-browser engine](#the-in-browser-engine) and [PRIVACY.md](../PRIVACY.md)). If you prefer, Chapterly can use your own Chapterly backend instead, which also offers Microsoft Azure voices (see [Own server (advanced)](#own-server-advanced)).
+
+The extension is plain JavaScript with no bundler and no build step. The engine's third-party files are copied into `vendor/` by `npm run vendor` and committed (see [Vendored engine files](#vendored-engine-files)). The extension contains no secrets.
 
 ## Load it in Chrome
 
-1. Start the backend from the repo root with `mvn spring-boot:run` (see the [root README](../README.md)).
-2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick this `extension/` folder.
-3. Open a chapter page, open the toolbar popup and click **Read chapter**. To read only part of a page, select the text and use **Read selection**, or right-click it and choose **Read aloud with Chapterly**.
+1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick this `extension/` folder.
+2. Open a chapter page, open the toolbar popup and click **Read chapter**. To read only part of a page, select the text and use **Read selection**, or right-click it and choose **Read aloud with Chapterly**.
+3. The first time, Chapterly downloads its voice from Hugging Face. The popup shows a progress bar. After that, reading starts within a few seconds and works offline.
 
 The first time you click **Read chapter** on a site, Chrome asks for permission to access that site. Only that one site is requested, never all sites.
 - **If you deny it,** reading still works through `activeTab`: clicking the extension's button grants one-off access to the current tab.
 - **Why the extension asks anyway:** `activeTab` access is lost once the tab navigates. A later step (auto next chapter) needs to inject into the next chapter page without another click. `chrome.permissions.contains` is the only record of what's granted; the extension stores nothing extra.
 
-To change the backend URL, open the popup and click **Settings**. The default is `http://localhost:8080`.
+## The in-browser engine
+
+Settings → **Voice engine → In your browser (recommended)** is the default for new installs. Installs updated from a version before 0.6.0 keep **Own server**, with the voice they had.
+
+**What runs where.** The offscreen document starts a dedicated module worker (`src/engine/kokoro-worker.js`) on the first request. The worker runs [kokoro-js](https://www.npmjs.com/package/kokoro-js) 1.2.1 on ONNX Runtime Web. Inference never runs on the offscreen document's main thread, so playback doesn't stutter. The worker and the loaded model stay alive while the offscreen document lives.
+
+**WebGPU or WASM.**
+- With WebGPU (`navigator.gpu` and an adapter), the worker loads the fp32 model on the GPU.
+- Otherwise it uses WebAssembly on the CPU with the 8-bit (q8) model.
+- If WebGPU fails to load or to generate, the worker switches to WASM by itself. Settings shows which one is in use ("Runs on your graphics card (WebGPU)" or "…processor (WebAssembly)").
+
+**First download.**
+- The model comes from `huggingface.co` (redirected to Hugging Face's CDN). WASM uses q8 (about 92 MB); WebGPU uses fp32 (about 326 MB). Each voice adds about 0.5 MB the first time it's used.
+- The download starts when you first press **Read**, never on install. The popup's warm start skips the engine until the model is downloaded.
+- The popup explains it once ("Chapterly downloads its voice once (about 90 MB)…", or 330 MB on a WebGPU machine), then shows "x / y MB" while downloading and "Loading voice…" while the model loads.
+- There's no client timeout while downloading: a slow connection just takes longer. If the download fails: "Couldn't download the voice. Check your internet connection and try again."
+- No host permission is needed for the download: Hugging Face sends CORS headers.
+
+**Cache.**
+- transformers.js keeps the model files in Cache Storage (`transformers-cache`), and kokoro-js keeps the voice files in `kokoro-voices`.
+- The `unlimitedStorage` permission keeps Chrome from evicting them.
+- Later loads read from the cache with no network requests, so reading works offline.
+- Settings → **Remove downloaded voice** deletes both caches.
+
+**Speed.** Measured on a 16-core Windows laptop with WebGPU in Chrome 158:
+
+| Device | Speed | A 300-char chunk | A 600-char chunk |
+|---|---|---|---|
+| WebGPU (fp32) | about 2× real time | ~9 s | ~16–20 s for ~33 s of audio |
+| WASM (q8) | about 0.36× real time | ~50 s for 18 s of audio | |
+
+- On WASM, playback can't keep up. Cross-origin isolation would allow multi-threaded WASM, but on that laptop it only reached 0.5× real time, so it isn't enabled.
+- If generation is slower than playback for 3 chunks in a row, the popup says so.
+- Loading a cached model takes about 2 s (WebGPU).
+
+**Chunks.**
+- In browser mode the first chunk is at most 200 characters and the second at most 300, so the second is ready before the first finishes. After that the usual limit of 600 characters applies (`ENGINE_CHUNK_OPTIONS` in `src/shared/chunker.js`).
+- Kokoro reads at most 510 phoneme tokens per call and silently drops the rest, at about 420–450 characters of English (the audio stops growing at about 25 s). The worker therefore generates longer chunks in sentence groups of at most 300 characters and joins them.
+- The audio is 16-bit mono WAV at 24 kHz, about 48 KB per second. kokoro-js's own `toWav()` writes 32-bit float, twice the size.
+
+**Queue.** One generation at a time. A `now` request (the chunk a listener waits for) runs before waiting `prefetch` requests, first come first served within a priority. Aborting a request that's still waiting drops it; one that already started runs to its end (`src/engine/tts-queue.js`).
+
+**Offscreen lifetime.**
+- The offscreen document is created with the `AUDIO_PLAYBACK` and `WORKERS` reasons. `WORKERS` has no automatic close, so a first download of several minutes isn't cut off after Chrome's 30 seconds without audio.
+- The document asks the service worker to close it (`OFFSCREEN_IDLE`) after 30 seconds in which nothing plays, loads or downloads, so after a long pause it closes as before.
+- On the next command the session is restored. The model is reloaded from the cache ("Loading voice…"), not downloaded again.
+
+**No remote code.** The extension pages' CSP is `script-src 'self' 'wasm-unsafe-eval'`. Everything executable (kokoro-js, transformers.js, ONNX Runtime and its `.wasm`) is in `vendor/`, and the worker points ONNX Runtime's `wasmPaths` there instead of its CDN default. Only model data is downloaded.
+
+### Vendored engine files
+
+`npm run vendor` (`scripts/vendor.mjs`) copies these from `node_modules` into `vendor/`:
+- kokoro-js's browser build (`kokoro.web.js`). It bundles transformers.js 3.5.1, ONNX Runtime Web's JavaScript and phonemizer.js (eSpeak NG as inlined wasm).
+- ONNX Runtime Web's `ort-wasm-simd-threaded.jsep.mjs` and `.wasm`.
+- The license texts.
+
+The script checks that the ONNX Runtime version inside the bundle matches `node_modules/onnxruntime-web` (pinned in `package.json` for that reason). `vendor/README.md` lists the versions. The Web Store zip must contain `vendor/`, so it's committed. To update kokoro-js, change its exact version in `package.json`, then run `npm install && npm run vendor`.
+
+## Own server (advanced)
+
+Settings → **Voice engine → Own server (advanced)** uses the Chapterly backend in this repo instead (see the [root README](../README.md)). It runs Kokoro on your own computer or another one, and can add Microsoft Azure voices. Backend URL and API token show only in this mode.
+
+1. Start the backend from the repo root with `mvn spring-boot:run`.
+2. In Settings, choose **Own server (advanced)**. The default backend URL is `http://localhost:8080`.
+
+**Host permission.** The extension no longer has host permission for the backend by default: `localhost:8080` and `127.0.0.1:8080` are optional permissions.
+- Choosing Own server, or saving a backend URL, asks Chrome for access to that address.
+- If you decline, it still works: the backend's CORS settings allow every extension origin.
+
+Each engine keeps its own voice. The backend's choice is stored as `provider` and `voice`, and the browser engine's as `browserVoice`. Switching engines loses neither, and switching while reading restarts the current chunk with the other engine.
 
 **Backend on another machine** (for example over Tailscale, see the [root README](../README.md#run-with-docker)): set the backend URL to that machine's address, such as `http://100.101.102.103:8080`, and enter the backend's `CHAPTERLY_API_TOKEN` under **Settings → API token**.
 - The token is sent as `X-Chapterly-Token` with every request (speech, voice list, cancel). It's stored in `chrome.storage.local` on this computer only, never synced.
 - Leave it empty for a local backend without a token.
 - A missing or wrong token shows "The backend requires an API token…" or "The backend rejected the API token…" in the popup and in Settings, instead of a generic error. Saving the token reloads the voice list, so you see right away whether it's accepted.
-- The extension has host permission only for `localhost:8080` and `127.0.0.1:8080`. Other addresses work through the backend's CORS settings, which allow every extension origin.
 
 ## Controls while reading
 
@@ -44,7 +114,7 @@ Reading works much like Microsoft Edge's Read Aloud. Every chunk is one paragrap
 
 **Skipping is instant** whenever the target is already in memory, which is usual: the player keeps about 1500 characters (up to 6 chunks) requested ahead and the last 5 chunks behind (see [Prefetch and the audio cache](#prefetch-and-the-audio-cache)). Pressing next or previous several times quickly never overlaps audio or plays a stale chunk:
 - **The highlight moves at once** with every press, also while paused.
-- **Audio is requested once.** A target that isn't cached is only requested after 200 ms without another press, so five quick presses of ⏮ ask the backend for one chunk, not five. A cached target plays immediately, with no delay.
+- **Audio is requested once.** A target that isn't cached is only requested after 200 ms without another press, so five quick presses of ⏮ ask the engine for one chunk, not five. A cached target plays immediately, with no delay.
 
 ### Click to jump
 
@@ -116,7 +186,9 @@ Chapterly remembers where you are in each novel, in `chrome.storage.local` under
 
 ## Choosing a voice
 
-The voice list comes from the backend (`GET /api/voices`), grouped by provider:
+**In browser mode** the list holds Kokoro's 28 English voices ("Kokoro (in browser)", default `af_heart`, "Heart (US, female)"). It's built locally from a static list in `src/engine/voice-catalog.js`, in the same shape as `GET /api/voices`, so listing voices never loads the model. The choice is stored as `browserVoice`. The popup shows, for example, **Voice: Heart (Kokoro, in browser)**. **Preview** in Settings runs its own copy of the engine in a worker of the options page.
+
+**In Own server mode** the voice list comes from the backend (`GET /api/voices`), grouped by provider:
 - **Kokoro (local)** is the default. Its default voice is `af_heart`, "Heart (US, female)".
 - **Microsoft Azure** voices, such as Brian, can be selected only when the backend has Azure credentials. Otherwise the group shows a single disabled "Not configured on the backend" entry.
 - Each provider's default voice is marked "· default".
@@ -136,7 +208,7 @@ The choice is saved in `chrome.storage.sync` as `provider` and `voice`. Every TT
 
 Nothing overlaps, and no old-voice audio plays later. If Chrome closed the offscreen document during a long pause, the restored session uses the voice that's selected now.
 
-The extension needs no extra host permissions for any of this: only the backend talks to Kokoro and Azure.
+The extension needs no extra host permissions for any of this: in Own server mode only the backend talks to Kokoro and Azure.
 
 ## How it works
 
@@ -145,7 +217,8 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
   ▲                                                        │  │   ▲                    Player + AudioCache
   └──────────────────── PLAYER_STATE ──────────────────────┘  │   └─── PLAYER_EVENT ───┘     │
                                                               │                              ▼
-                          executeScript(files) + extract()    │  HIGHLIGHT       POST {backend}/api/tts
+                          executeScript(files) + extract()    │  HIGHLIGHT   browser: kokoro-worker.js
+                                                              │              server:  POST {backend}/api/tts
                           ┌───────────────────────────────────┘
                           ▼
                   page: src/content/*   (extraction, highlight, "read from here")
@@ -156,14 +229,15 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
 | Service worker | `src/background/service-worker.js` | The coordinator. See the list below. It keeps nothing important in memory. |
 | Session store | `src/shared/session-store.js` | `getActiveSession`, `saveActiveSession` and `updatePosition`, backed by `chrome.storage.session`. Also holds the latest player snapshot and the restore logic. |
 | Content scripts | `src/content/*` | Extract the chapter (ChapterDocument), clean it, highlight the paragraph being read, remember which paragraph was right-clicked, page keys and click-to-jump (`page-controls.js`), and the floating buttons (`floating-controls.js`). |
-| Chunker | `src/shared/chunker.js` | `chunkParagraphs(paragraphs)` returns `[{index, text, paragraphIndexes}]`. It's a pure function. |
-| Offscreen document | `src/offscreen/*` | Owns playback with two `<audio>` elements. It fetches audio itself; audio never passes through runtime messaging. |
+| Chunker | `src/shared/chunker.js` | `chunkParagraphs(paragraphs, chunkOptionsFor(engine))` returns `[{index, text, paragraphIndexes}]`. It's a pure function. |
+| Offscreen document | `src/offscreen/*` | Owns playback with two `<audio>` elements. It fetches audio itself, from the engine of the voice selection (`provider: 'browser'` = in-browser engine); audio never passes through runtime messaging. Reports the engine's status as `ENGINE_STATUS`; the service worker keeps it in `chrome.storage.session` (`engineStatus`) for the popup and Settings. |
+| Browser engine | `src/engine/*` | `browser-engine.js`: `createBrowserEngine({createWorker})` gives `fetchSpeech(text, {signal, requestId, priority, voice})` with the same result shape and abort contract as the TTS client (`{blob: audio/wav, provider: 'browser', voice, fallback: false}`), plus `listVoices()`, `status()` and `onStatus()`. Typed errors `ModelDownloadFailed` and `EngineError`. `kokoro-worker.js`: the worker. `tts-queue.js`, `download-progress.js`, `wav.js`, `voice-catalog.js`, `model-cache.js`: pure helpers. |
 | Player | `src/player/player.js` | Plays a session. See the list below. |
 | AudioCache | `src/player/audio-cache.js` | Prefetching. See the list below. |
 | TTS client | `src/player/tts-client.js` | `fetchSpeech(text, {baseUrl, signal, provider, voice, requestId, priority})` returns `{blob, provider, voice, fallback}`, read from the `X-TTS-*` headers. `requestId` and `priority` (`now` or `prefetch`) go out as `X-Chapterly-Request-Id` and `X-Chapterly-Priority`; when `signal` aborts, it also sends `DELETE /api/tts/requests/{requestId}` (fire-and-forget) so the backend drops the request if it is still queued. `fetchVoices(baseUrl)` gets the voice list. Errors are typed and include the provider from the error body. The client timeout is 45 seconds, above the backend's 30-second Kokoro timeout. |
 | Audio store | `src/player/audio-store.js` | The persistent audio cache (Cache Storage). See [Prefetch and the audio cache](#prefetch-and-the-audio-cache). |
 | Voices | `src/shared/voices.js`, `src/shared/error-messages.js` | Builds the grouped voice `<select>` and the "Voice: …" line, and turns errors into text that names the provider (for example "Kokoro is not running. Start the Kokoro server on localhost:8880."). |
-| Popup, options | `src/popup/*`, `src/options/*` | The UI and the backend URL setting. Both use `src/shared/theme.css` (dark only: colour tokens, cards, pill buttons, the toggle switch) with Inter and Inter Tight bundled in `fonts/` (SIL OFL, `fonts/OFL.txt`), so no font is fetched from the network. |
+| Popup, options | `src/popup/*`, `src/options/*` | The UI, the voice engine choice and the backend URL setting. Both use `src/shared/theme.css` (dark only: colour tokens, cards, pill buttons, the toggle switch) with Inter and Inter Tight bundled in `fonts/` (SIL OFL, `fonts/OFL.txt`), so no font is fetched from the network. |
 
 **Service worker:**
 - Context menus, offscreen document lifecycle (`ensureOffscreen()`), page injection, command routing, page highlight and the badge.
@@ -183,16 +257,16 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
 
 **AudioCache** (`src/player/audio-cache.js`), one per session, in memory:
 - **The current chunk is urgent.** It is requested at once with priority `now`, whatever else is in flight.
-- **Prefetches wait for it.** Only once the current chunk is ready are the chunks ahead requested, with priority `prefetch`, closest first and one at a time, until at least 1500 characters or 6 chunks are queued ahead. One at a time keeps up easily: a GPU Kokoro chunk takes about a second, playing it much longer. After a seek, all capacity goes to the chunk you're waiting for.
+- **Prefetches wait for it.** Only once the current chunk is ready are the chunks ahead requested, with priority `prefetch`, closest first and one at a time, until at least 1500 characters or 6 chunks are queued ahead. One at a time keeps up easily with the backend: a GPU Kokoro chunk takes about a second, playing it much longer. The in-browser engine runs one generation at a time anyway; on WebGPU it stays ahead at about 2× real time. After a seek, all capacity goes to the chunk you're waiting for.
 - **Back buffer.** Ready chunks behind the current one are kept: the previous chunk always, then back to 5 chunks as long as they add up to at most 2000 characters. Going back a few chunks needs no request.
 - **Ahead after a backward seek.** Ready chunks just past the new window, up to 3 beyond it, are kept too.
 - **Aborting.** A request still loading is aborted only if it is more than 3 chunks outside the new window; a nearer one finishes, because it'll be needed shortly. Every abort also tells the backend to drop the request (see [the Kokoro queue](../README.md#the-kokoro-queue)), so Kokoro doesn't spend time on audio nobody wants.
 - Retries a failed request once after 1 second, with a new request id.
 
-**Persistent audio cache** (`src/player/audio-store.js`): finished MP3s are also stored with the Cache Storage API (`caches.open('chapterly-audio-v1')`), which works in the offscreen document and outlives it.
-- **Key:** a synthetic URL `https://chapterly.cache/<sha256>` of the requested provider, voice and text. Audio from a fallback provider is never stored, so you still get your chosen voice later.
-- **Use:** the AudioCache looks a chunk up there before requesting it, and writes each fetched chunk there without making playback wait. Resuming after a long pause, going back further and reading a chapter again are instant.
-- **Size:** an LRU index lives in the same cache; above 150 MB the least recently used chunks are deleted. An MP3 chunk is about 30–150 KB.
+**Persistent audio cache** (`src/player/audio-store.js`): finished chunks (MP3 from the backend, WAV from the in-browser engine) are also stored with the Cache Storage API (`caches.open('chapterly-audio-v1')`), which works in the offscreen document and outlives it.
+- **Key:** a synthetic URL `https://chapterly.cache/<sha256>` of the requested provider, voice and text. The in-browser engine's provider is `browser`, so its audio never mixes with the backend's Kokoro. Audio from a fallback provider is never stored, so you still get your chosen voice later.
+- **Use:** the AudioCache looks a chunk up there before requesting it, and writes each fetched chunk there without making playback wait. Resuming after a long pause, going back further and reading a chapter again are instant. The content type is kept, so WAV chunks come back as `audio/wav`.
+- **Size:** an LRU index lives in the same cache; above 150 MB the least recently used chunks are deleted. An MP3 chunk is about 30–150 KB; a WAV chunk of the in-browser engine about 0.4–1.7 MB (about 48 KB per second of audio).
 - **Settings → Clear audio cache** deletes it all (the options page also shows how much is stored).
 
 ### Reading a chapter
@@ -204,7 +278,7 @@ popup ──READ_CHAPTER / READ_SELECTION / PLAYER_COMMAND──▶ service work
    3. It picks the first site extractor whose `matches(location, document)` is true, falling back to the generic extractor.
    4. It tags each paragraph's live element with `data-chapterly-p="<index>"` so it can be highlighted.
 3. **Check.** If there are fewer than 3 paragraphs or under 500 characters, the popup shows "No chapter text found on this page".
-4. **Chunk and store.** Each paragraph becomes its own chunk; paragraphs are never merged. A paragraph over 600 characters is split on sentence boundaries into parts. Each chunk records `paragraphIndex`, `part`/`parts`, and `startOffset`/`endOffset` within the normalised paragraph text. The very first chunk is at most 400 characters, so audio starts quickly. The session (`{sessionId, tabId, url, title, extractorId, nextChapterUrl, prevChapterUrl, chunks, currentIndex}`) is saved as `activeSession` in `chrome.storage.session`.
+4. **Chunk and store.** Each paragraph becomes its own chunk; paragraphs are never merged. A paragraph over 600 characters is split on sentence boundaries into parts. Each chunk records `paragraphIndex`, `part`/`parts`, and `startOffset`/`endOffset` within the normalised paragraph text. The very first chunk is at most 400 characters (Own server) or 200 characters, then 300 for the second (in-browser engine), so audio starts quickly. The session (`{sessionId, tabId, url, title, extractorId, nextChapterUrl, prevChapterUrl, chunks, currentIndex}`) is saved as `activeSession` in `chrome.storage.session`.
 5. **Play.** The offscreen Player plays the chunks. While element A plays chunk *i*, element B already holds chunk *i+1*, so on `ended` B starts at once. If *i+1* isn't ready yet, the status becomes `buffering`.
 6. **Follow along.** On every `chunkStarted`, the service worker:
    - stores `currentIndex`,
@@ -248,9 +322,14 @@ Next and previous chapter links come from `rel="next"`/`rel="prev"` first. Faili
 
 `src/content/lib/Readability.js` is [Mozilla Readability](https://github.com/mozilla/readability) 0.6.0, vendored unchanged under the Apache License 2.0. The license header is kept in the file, and the full license is in `src/content/lib/Readability.LICENSE.md`. The generic extractor runs it on `document.cloneNode(true)`, after removing the hidden and note elements that were marked on the live page.
 
+`vendor/` holds the in-browser engine (see [Vendored engine files](#vendored-engine-files)):
+- kokoro-js, transformers.js and phonemizer.js are Apache-2.0.
+- ONNX Runtime Web is MIT.
+- phonemizer.js contains eSpeak NG, which is GPL-3.0.
+
 ## Tests
 
-You need Node 20 or newer. The only dev dependency is jsdom 26, which is pinned because jsdom 27 and later need a newer Node 22 than 22.11.
+You need Node 20 or newer. The dev dependencies are jsdom 26 (pinned because jsdom 27 and later need a newer Node 22 than 22.11) and onnxruntime-web (only for `npm run vendor`). kokoro-js is the one dependency, and is used only by `npm run vendor`. The tests never load the real model.
 
 ```bash
 cd extension
@@ -266,9 +345,18 @@ Test files:
   - mapping paragraphs to live elements.
 
   The content scripts are evaluated in jsdom in the same order they are injected. jsdom's `getComputedStyle` only sees inline styles and `<style>` tags, so the hidden fixture text uses `<style>` classes.
-- `chunker.test.js`: one chunk per paragraph (dialogue lines stay separate), sentence splitting with parts and offsets, the first-chunk limit, the backend limit, and the position and paragraph lookups.
+- `chunker.test.js`: one chunk per paragraph (dialogue lines stay separate), sentence splitting with parts and offsets, the first-chunk limit and the ramp (`rampMaxChars`), the chunk options per engine, the backend limit, and the position and paragraph lookups.
+- `browser-engine.test.js`: the in-browser engine with a fake worker (the real queue in front of a generator the test finishes by hand):
+  - the result shape (`audio/wav` blob, provider `browser`, voice, no fallback) and the lazy worker start;
+  - abort sends `cancel` and rejects with the abort reason, and a late result is ignored;
+  - `now` overtakes waiting prefetches;
+  - worker errors become `ModelDownloadFailed` / `EngineError` (out of memory, unknown voice, load and generation failures);
+  - a crashed worker rejects what's pending and is replaced;
+  - status events, and the "slower than real time" flag (which counts the playback rate).
+- `tts-queue.test.js`: the worker's queue as a pure module: one at a time, `now` before `prefetch`, FIFO within a priority, cancel only while waiting, errors.
+- `engine-helpers.test.js`: 16-bit WAV encoding, download progress over several files, the local voice catalog (English only, labels and order like the backend, renders with `renderVoiceOptions`), model cache detection and removal, the device guess.
 - `audio-cache.test.js`: the fixed and size-based prefetch windows; the current chunk first at priority `now` (also with a prefetch in flight); prefetches waiting for it and running one at a time; the back buffer (5 chunks or 2000 characters) and the kept chunks after a backward seek; aborting only far requests; retry with a new request id; the persistent store (hit, write, fallback not stored, failures ignored). Uses a mock fetch.
-- `audio-store.test.js`: the persistent audio cache on a fake Cache Storage: keys, put/get, no fallback audio, LRU eviction above the limit, the index across instances and its rebuild, clear.
+- `audio-store.test.js`: the persistent audio cache on a fake Cache Storage: keys, put/get, WAV chunks keeping their content type, no fallback audio, LRU eviction above the limit, the index across instances and its rebuild, clear.
 - `tts-client-cancel.test.js`: the `X-Chapterly-*` headers, the `DELETE` on abort (and none without an id or after the response), errors of the `DELETE` ignored.
 - `background-helpers.test.js`: the serial command queue (order, errors, one restore for a burst of commands), injecting content scripts only when missing, tab-navigation and prepared-chapter decisions.
 - `page-leave.test.js`: leaving the reading page. `PAGE_LEAVING` from the session's tab pauses, saves and drops prefetches; from another tab or URL, during auto-next, or for a selection it's ignored; a `loading` update without a URL for the session's tab stops reading, for another tab it doesn't; both paths together pause once.
@@ -298,14 +386,22 @@ Test files:
   - restoring paused at the stored position (also from the persistent store), prepared sessions reused by `load()`, `dropPrefetches()`.
 - `session-store.test.js`: `updatePosition`, and restoring after the offscreen document was closed, including the voice, paused vs. playing snapshots, a prepared chapter in the player, and the prepared-chapter record.
 - `tts-client.test.js`: sends the provider and voice, reads the new headers, and covers `fetchVoices` (the happy path and typed errors).
-- `settings.test.js`: the new defaults (Kokoro, `af_heart`) and voice validation.
-- `error-messages.test.js`: error texts that name the provider.
+- `settings.test.js`: the defaults (browser engine, `af_heart`), voice validation, each engine keeping its own voice across switches, and the migration: a fresh install gets `browser` (stored explicitly), an update from before 0.6.0 or synced backend settings keep `server`, a decided engine is never changed.
+- `error-messages.test.js`: error texts that name the provider, including the in-browser engine's.
 - `api-token.test.js`: the token in `chrome.storage.local` (not sync) and its validation, the `X-Chapterly-Token` header on speech, voice-list and cancel requests (also the cancel sent on abort), none without a token, and the 401 messages.
 - `voices.test.js`: the voice `<select>` grouping and the "Voice: …" line.
 
 ### Manual test checklist
 
-Run these with the backend running at `http://localhost:8080`.
+**In-browser engine** (a fresh Chrome profile, no backend running):
+- [ ] **First run:** the popup says the voice is downloaded once. **Read chapter** shows "Downloading voice…" with "x / y MB", then reads aloud. Settings shows WebGPU or WebAssembly.
+- [ ] **Network:** in `chrome://net-export` or DevTools, the only external requests besides the chapter site are to `huggingface.co` and its CDN; no `.js`, `.mjs` or `.wasm` from any CDN.
+- [ ] **Long pause:** pause for 60 s, then play. It continues ("Loading voice…" if the next chunk isn't cached), and the model isn't downloaded again.
+- [ ] **Offline:** restart Chrome, disconnect the network, read a chapter. It works.
+- [ ] **Switch engines while reading:** the current chunk restarts with the other engine, and each engine's voice is kept.
+- [ ] **Remove downloaded voice:** the popup shows the first-run note again, and the next Read downloads it again.
+
+**Own server** (choose it in Settings; the rest of this list assumes the backend at `http://localhost:8080`):
 
 - [ ] **Load unpacked:** no errors on the extension's card or in the service worker console.
 - [ ] **Royal Road chapter:**

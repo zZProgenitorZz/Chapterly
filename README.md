@@ -1,6 +1,8 @@
 # Chapterly backend
 
-A local text-to-speech backend for Chapterly, an app that reads web novels aloud. The browser extension sends text and gets MP3 audio back.
+Chapterly reads web novels aloud. **You don't need this backend to use it:** the [Chrome extension](extension/README.md) runs its voice (Kokoro) inside the browser by default, with nothing else to install. See [PRIVACY.md](PRIVACY.md).
+
+This repo also contains an optional text-to-speech backend, for the extension's **Own server (advanced)** mode. Use it if you want to run Kokoro on your own machine or GPU, reach one computer's voice from another, or use Microsoft Azure voices. The extension sends text to it and gets MP3 audio back.
 
 - **Default voice engine:** [Kokoro](https://github.com/remsky/Kokoro-FastAPI), running on your own machine.
 - **Optional:** Microsoft Azure voices (Brian and others), once you add Azure credentials.
@@ -274,4 +276,4 @@ The tests make no real network calls. Kokoro is simulated by a local `HttpServer
 
 ## Extension
 
-The Chrome extension (Manifest V3) that reads web novel chapters and selected text aloud through this backend is in [`extension/`](extension/). The [extension README](extension/README.md) covers how to load it unpacked, choose a voice, and test it.
+The Chrome extension (Manifest V3) that reads web novel chapters and selected text aloud is in [`extension/`](extension/). By default it generates speech in the browser; this backend is used only in its **Own server (advanced)** mode. The [extension README](extension/README.md) covers how to load it unpacked, the in-browser engine, choosing a voice, and testing.
