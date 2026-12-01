@@ -182,14 +182,38 @@ test('next/previous paragraph lookups', () => {
 
 test('chunk options per engine: the browser engine starts with a smaller chunk', async () => {
   const { chunkOptionsFor, chunkParagraphs } = await import('../src/shared/chunker.js');
-  assert.deepEqual(chunkOptionsFor('browser'), { maxChars: 600, firstChunkMaxChars: 200 });
+  assert.deepEqual(chunkOptionsFor('browser'), { maxChars: 600, firstChunkMaxChars: 200, rampMaxChars: [300] });
   assert.deepEqual(chunkOptionsFor('server'), { maxChars: 600, firstChunkMaxChars: 400 });
   assert.deepEqual(chunkOptionsFor(undefined), { maxChars: 600, firstChunkMaxChars: 400 });
   const sentence = 'This sentence is exactly fifty characters long ok. ';
-  const paragraphs = [{ index: 0, text: sentence.repeat(10) }];
+  const paragraphs = [{ index: 0, text: sentence.repeat(20) }];
   const browser = chunkParagraphs(paragraphs, chunkOptionsFor('browser'));
   const server = chunkParagraphs(paragraphs, chunkOptionsFor('server'));
   assert.ok(browser[0].text.length <= 200);
   assert.ok(server[0].text.length > 200 && server[0].text.length <= 400);
-  assert.ok(browser.slice(1).every((c) => c.text.length <= 600));
+  assert.ok(browser[1].text.length <= 300, 'the second chunk is limited by the ramp');
+  assert.ok(browser[2].text.length > 300 && browser[2].text.length <= 600);
+  assert.equal(browser.map((c) => c.text).join(' '), sentence.repeat(20).trim(), 'no text lost');
+});
+
+test('rampMaxChars limits the chunks after the first, across paragraphs', async () => {
+  const { chunkParagraphs } = await import('../src/shared/chunker.js');
+  const s = 'Short sentence number one here. ';
+  const paragraphs = [
+    { index: 0, text: 'A first short paragraph.' },
+    { index: 1, text: s.repeat(15) }, // ~480 chars: chunk 2 (ramp 100), then 600
+    { index: 2, text: s.repeat(15) },
+  ];
+  const chunks = chunkParagraphs(paragraphs, { maxChars: 600, firstChunkMaxChars: 200, rampMaxChars: [100, 150] });
+  assert.equal(chunks[0].text, 'A first short paragraph.');
+  assert.ok(chunks[1].text.length <= 100);
+  assert.ok(chunks[2].text.length <= 150);
+  assert.equal(chunks[1].paragraphIndex, 1);
+  assert.equal(chunks[2].paragraphIndex, 1);
+  assert.ok(chunks.slice(3).every((c) => c.text.length <= 600));
+  assert.equal(chunks.at(-1).paragraphIndex, 2);
+  // offsets still point into the normalised paragraph
+  for (const c of chunks.filter((c) => c.paragraphIndex === 1)) {
+    assert.equal(s.repeat(15).trim().slice(c.startOffset, c.endOffset), c.text);
+  }
 });
