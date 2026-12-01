@@ -1,7 +1,7 @@
 // Turns a serialized player error ({kind, reason, status, message, url, provider})
 // into text for the popup and options page.
 
-const PROVIDER_NAMES = { kokoro: 'Kokoro', azure: 'Azure' };
+const PROVIDER_NAMES = { kokoro: 'Kokoro', azure: 'Azure', browser: 'Kokoro (in browser)' };
 
 /** "kokoro" -> "Kokoro". Errors without a provider come from backends that only had Azure. */
 export function providerName(provider) {
@@ -31,6 +31,20 @@ export function describeError(error) {
       return 'The backend returned no audio';
     case 'PlaybackError':
       return 'The audio could not be played';
+    // In-browser engine (src/engine/browser-engine.js)
+    case 'ModelDownloadFailed':
+      return "Couldn't download the voice. Check your internet connection and try again.";
+    case 'EngineError':
+      switch (error.reason) {
+        case 'OUT_OF_MEMORY':
+          return 'Not enough memory to generate speech. Close some tabs and try again.';
+        case 'UNKNOWN_VOICE':
+          return 'This voice is not available. Pick another one in Settings.';
+        case 'WORKER_FAILED':
+          return 'The voice engine could not start. Reload the extension and try again.';
+        default:
+          return 'The voice engine failed to generate speech. Try again.';
+      }
     case 'BackendError': {
       if (error.status === 401 || error.reason === 'UNAUTHORIZED') {
         return /missing/i.test(error.message ?? '')
@@ -63,6 +77,7 @@ export function describeError(error) {
 
 /** Extra detail worth showing under the main message, or '' if it adds nothing. */
 export function errorDetail(error) {
+  if (error?.kind === 'EngineError' && error.reason !== 'UNKNOWN_VOICE') return error.message ?? '';
   if (!error || error.kind !== 'BackendError') return '';
   if (error.reason === 'BAD_INPUT' || error.reason === 'UNAVAILABLE' || error.reason === 'UNAUTHORIZED') return '';
   return error.message ?? '';

@@ -42,3 +42,16 @@ test('errors without a provider (pre-step-4 backend) read as Azure', () => {
   assert.equal(providerName('kokoro'), 'Kokoro');
   assert.equal(providerName('polly'), 'Polly');
 });
+
+test('in-browser engine errors', () => {
+  assert.equal(providerName('browser'), 'Kokoro (in browser)');
+  assert.equal(
+    describeError({ kind: 'ModelDownloadFailed', message: 'Failed to fetch', provider: 'browser' }),
+    "Couldn't download the voice. Check your internet connection and try again.",
+  );
+  assert.equal(errorDetail({ kind: 'ModelDownloadFailed', message: 'Failed to fetch' }), '');
+  assert.match(describeError({ kind: 'EngineError', reason: 'OUT_OF_MEMORY', message: 'x' }), /Not enough memory/);
+  assert.match(describeError({ kind: 'EngineError', reason: 'UNKNOWN_VOICE', message: 'x' }), /Pick another one in Settings/);
+  assert.match(describeError({ kind: 'EngineError', reason: 'GENERATION_FAILED', message: 'boom' }), /voice engine failed/);
+  assert.equal(errorDetail({ kind: 'EngineError', reason: 'GENERATION_FAILED', message: 'boom' }), 'boom');
+});

@@ -1,37 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AUDIO_CACHE_NAME, audioKey, createAudioStore } from '../src/player/audio-store.js';
-
-/** Minimal CacheStorage: stores body bytes + headers, returns a fresh Response per match. */
-function fakeCaches() {
-  const stores = new Map();
-  const open = async (name) => {
-    if (!stores.has(name)) stores.set(name, new Map());
-    const map = stores.get(name);
-    return {
-      async match(url) {
-        const hit = map.get(String(url));
-        return hit ? new Response(hit.body.slice(0), { headers: hit.headers }) : undefined;
-      },
-      async put(url, response) {
-        map.set(String(url), { body: await response.arrayBuffer(), headers: Object.fromEntries(response.headers) });
-      },
-      async delete(url) {
-        return map.delete(String(url));
-      },
-      async keys() {
-        return [...map.keys()].map((url) => ({ url }));
-      },
-    };
-  };
-  return {
-    stores,
-    open,
-    async delete(name) {
-      return stores.delete(name);
-    },
-  };
-}
+import { fakeCaches } from './helpers/fakes.js';
 
 const KOKORO = { provider: 'kokoro', voice: 'af_heart' };
 const mp3 = (size, fill = 1) => new Blob([new Uint8Array(size).fill(fill)], { type: 'audio/mpeg' });

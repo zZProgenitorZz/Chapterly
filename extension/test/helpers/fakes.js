@@ -131,3 +131,37 @@ export function memoryAudioStore() {
 export const flush = async (times = 4) => {
   for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 2));
 };
+
+/** Minimal CacheStorage: stores body bytes + headers, returns a fresh Response per match. */
+export function fakeCaches() {
+  const stores = new Map();
+  const open = async (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const map = stores.get(name);
+    return {
+      async match(url) {
+        const hit = map.get(String(url));
+        return hit ? new Response(hit.body.slice(0), { headers: hit.headers }) : undefined;
+      },
+      async put(url, response) {
+        map.set(String(url), { body: await response.arrayBuffer(), headers: Object.fromEntries(response.headers) });
+      },
+      async delete(url) {
+        return map.delete(String(url));
+      },
+      async keys() {
+        return [...map.keys()].map((url) => ({ url }));
+      },
+    };
+  };
+  return {
+    stores,
+    open,
+    async has(name) {
+      return stores.has(name);
+    },
+    async delete(name) {
+      return stores.delete(name);
+    },
+  };
+}
